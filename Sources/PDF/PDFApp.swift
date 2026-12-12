@@ -251,6 +251,12 @@ struct PDFApp: App {
                 .defaultAppStorage(preview.defaults)
                 .tint(appearancePreferences.accent).applicationColorScheme(appearancePreferences.preferredScheme)
                 .applicationAppearance(applicationAppearance)
+                // Keep the toolbar preference on the window, including while a
+                // route without items is shown. SwiftUI only honors the bar's
+                // color scheme while its background is visible. A nil scheme
+                // continues to follow macOS in System mode.
+                .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
+                .toolbarColorScheme(appearancePreferences.preferredScheme, for: .windowToolbar)
                 .frame(minWidth:1050,minHeight:720)
                 .onOpenURL { model.open(url:$0) }
                 .background(WorkspaceWindowGuard(model:model,sceneCoordinator:sceneCoordinator,lifecycleAudit:lifecycleAudit).frame(width:0,height:0))

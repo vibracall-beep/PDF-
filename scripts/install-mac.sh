@@ -110,10 +110,15 @@ export HOMEBREW_NO_AUTO_UPDATE=1
 brew install python@3.12 qpdf ocrmypdf tesseract-lang openjdk@21
 [[ -x /opt/homebrew/bin/qpdf ]] || fail 'O verificador qpdf não foi instalado em /opt/homebrew/bin. Nenhum aplicativo novo será ativado.'
 /opt/homebrew/bin/qpdf --version
+PDF_PYTHON="$(brew --prefix python@3.12)/bin/python3.12"
 if [[ ! -x /Applications/LibreOffice.app/Contents/MacOS/soffice ]] && ! command -v soffice >/dev/null 2>&1; then
+  # On hosted runners the upstream redirect can return a different file.
+  # Pre-verify the known arm64 DMG, then keep Homebrew's own checks mandatory.
+  if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS ]]; then
+    "$PDF_PYTHON" scripts/cache_libreoffice.py
+  fi
   brew install --cask libreoffice
 fi
-PDF_PYTHON="$(brew --prefix python@3.12)/bin/python3.12"
 PDF_RUNTIME_ROOT="$HOME/Library/Application Support/PDF/runtimes"
 mkdir -p "$PDF_RUNTIME_ROOT"
 PDF_RUNTIME="$(mktemp -d "$PDF_RUNTIME_ROOT/install.XXXXXXXX")"

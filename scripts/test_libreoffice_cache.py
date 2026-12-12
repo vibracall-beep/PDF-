@@ -1,69 +1,64 @@
+import json
+import os
 from pathlib import Path
-import hashlib
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-import cache_libreoffice as cache
+import cache_libreoffice as office
 
 
 class OfficeCacheTests(unittest.TestCase):
     def setUp(self):
-        quiet = patch("builtins.print")
-        quiet.start()
-        self.addCleanup(quiet.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.target = self.root / 'downloads' / ('a' * 64 + '--' + cache.DMG)
-        self.payload = b'validated'
-        for key, value in [('SIZE', len(self.payload)), ('SHA256', hashlib.sha256(self.payload).hexdigest())]:
-            manager = patch.object(cache, key, value)
+        self.old = self.root / 'existing'
+        self.old.mkdir()
+        self.cask = dict(token='libreoffice', version='26.8.3', sha256=office.ARM64_SHA256)
+        for manager in (patch.dict(os.environ, RUNNER_TEMP=temp.name, HOMEBREW_CACHE=str(self.old)),
+                        patch('builtins.print')):
             manager.start()
             self.addCleanup(manager.stop)
 
-    def transfer(self, replies):
-        def download(command):
-            path = Path(command[command.index('--output')+1])
-            self.assertIn(command[-1], cache.URLS)
-            for flag in ('--proto', '--proto-redir'):
-                self.assertEqual(command[command.index(flag)+1], '=https')
-            status, data = replies.pop(0)
-            path.write_bytes(data)
-            return subprocess.CompletedProcess(command, status)
-        return patch.object(subprocess, 'run', side_effect=download)
+    def metadata(self, args, *, env):
+        self.assertEqual(args, ['brew', 'info', '--json=v2', '--cask', 'libreoffice'])
+        self.cache = Path(env['HOMEBREW_CACHE'])
+        self.assertEqual(self.cache.parent, self.root)
+        self.assertNotEqual(self.cache, self.old)
+        self.assertEqual(list(self.cache.iterdir()), [])
+        return json.dumps({'casks': [self.cask]}).encode()
 
-    def test_only_verified_mirror_is_published_and_reused(self):
-        with self.transfer([(0, b'bad-bytes'), (7, self.payload), (0, self.payload)]) as fetch:
-            cache.prepare(self.root, self.target)
-            cache.prepare(self.root, self.target)
-            self.assertEqual(fetch.call_count, 3)
-        self.assertEqual(self.target.read_bytes(), self.payload)
-        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
+    def attempt(self, error=None):
+        with patch.object(subprocess, 'check_output', side_effect=self.metadata), \
+                patch.object(subprocess, 'run', side_effect=error) as brew:
+            self.brew = brew
+            office.install()
+            brew.assert_called_once_with(['brew', 'install', '--cask', 'libreoffice'],
+                                         env=dict(os.environ, HOMEBREW_CACHE=str(self.cache)), check=True)
+        self.assertFalse(self.cache.exists())
+        self.assertTrue(self.old.is_dir())
+        self.assertEqual(os.environ['HOMEBREW_CACHE'], str(self.old))
 
-    def test_invalid_mirrors_publish_nothing(self):
-        with self.transfer([(0, b'wrong'), (0, b'bad-bytes'), (1, self.payload)]):
+    def test_current_catalog_and_install_share_a_fresh_cache(self):
+        self.attempt()
+
+    def test_superseded_or_unchecked_hash_is_refused_before_install(self):
+        for digest in ('de943203795e5057785f65515063e2db5eb60b0bb6d8e2534fec59e5cc5fb988',
+                       'no_check', '0' * 64):
+            self.cask['sha256'] = digest
             with self.assertRaises(ValueError):
-                cache.prepare(self.root, self.target)
-        self.assertEqual(list(self.target.parent.iterdir()), [])
+                self.attempt()
+            self.brew.assert_not_called()
 
-    def test_existing_or_redirected_cache_is_not_replaced(self):
-        self.target.parent.mkdir()
-        self.target.write_bytes(b'other')
-        with self.assertRaises(ValueError):
-            cache.prepare(self.root, self.target)
-        self.assertEqual(self.target.read_bytes(), b'other')
-        link = self.target.parent / cache.DMG
-        link.symlink_to(self.target)
-        with self.assertRaises(ValueError):
-            cache.prepare(self.root, link)
-        self.assertTrue(link.is_symlink())
-        with self.assertRaises(ValueError):
-            cache.prepare(self.root, self.root / cache.DMG)
+    def test_new_version_keeps_homebrew_integrity_check(self):
+        self.cask.update(version='26.8.4', sha256='2' * 64)
+        self.attempt()
 
-    def test_different_release_keeps_default_homebrew_behavior(self):
-        with self.transfer([]) as fetch:
-            cache.prepare(self.root, self.target.with_name('LibreOffice_next_MacOS_aarch64.dmg'))
-            fetch.assert_not_called()
-        self.assertFalse(self.target.parent.exists())
+    def test_failed_install_is_not_retried_without_integrity_checks(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.attempt(subprocess.CalledProcessError(1, 'brew'))
+        self.assertEqual(self.brew.call_count, 1)
+        self.assertTrue(self.old.is_dir())
+        self.assertFalse(self.cache.exists())

@@ -1,4 +1,4 @@
-name: Locate macOS 27 accessibility interruption in our own preview process
+name: Observe repeated macOS 27 accessibility traversal (diagnostic only)
 on:
   push:
     branches: ['codex/pdf-07-diagnostico-ax']
@@ -8,41 +8,62 @@ permissions:
   actions: read
 jobs:
   observe-original:
+    name: observe-candidate
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: d94d1c994fb950e3abb5a558ccba6eb96df0efa3
+          ref: d9e144a3734ae9c3d9546aa53da9c0603f3eb8ff
           persist-credentials: false
-      # This unvalidated archive is for reproducing exit 138 only. It must
-      # never be used as a source for delivery or approval of another run.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          artifact-ids: '16636579848'
-          merge-multiple: true
-          path: ${{ runner.temp }}/original
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: '49015732684'
-      - name: Check the original tar and its code signature
+      - name: Install the candidate separately from the release matrix
+        env:
+          PDF_INSTALL_DIR: ${{ runner.temp }}/diagnostic
+          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = d9e144a3734ae9c3d9546aa53da9c0603f3eb8ff
           sw_vers
-          cd "$RUNNER_TEMP"
-          echo '219d32b919c9634c0896b68cbaf61c5baf154acdd6ffe2fb0b6b5872c0460064  original/PDF-arm64.tar.gz' | shasum -a 256 -c -
-          tar -xzf original/PDF-arm64.tar.gz
-          cmp PDF-distribution/manifest.json original/distribution-manifest.json
-          codesign --verify --deep --strict PDF-distribution/PDF.app
-      - name: Trace only the owned PDF preview and verify its output
+          xcrun swift build -c release --arch arm64 --jobs 3
+          brew list --versions qpdf || brew install qpdf
+          bash scripts/install-mac.sh
+      - name: Exercise three independent GUI processes and check every complete original
+        id: observe
         run: |
           set -euo pipefail
-          folder="$RUNNER_TEMP/observation-1"
-          mkdir -m 700 "$folder"
-          xcrun lldb --batch -o 'settings set target.disable-aslr false' -o run \
-            -k 'thread backtrace -c 60' -k 'thread backtrace all -c 10' \
-            -- "$RUNNER_TEMP/PDF-distribution/PDF.app/Contents/MacOS/PDF" --render-preview "$folder/PDF-preview.png"
-          python3 scripts/check_preview_artifacts.py "$folder"
+          for observation in 1 2 3; do
+            folder="$RUNNER_TEMP/observation-$observation"
+            mkdir -m 700 "$folder"
+            python3 scripts/run-with-timeout.py --seconds 300 --sample-on-timeout -- \
+              "$RUNNER_TEMP/diagnostic/PDF.app/Contents/MacOS/PDF" --render-preview "$folder/PDF-preview.png"
+            python3 scripts/check_preview_artifacts.py "$folder"
+            echo "Observation $observation completed"
+          done
+      - name: Report exception type and triggered stack for this process only
+        if: failure() && steps.observe.outcome == 'failure'
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, time
+          base = pathlib.Path.home() / "Library/Logs/DiagnosticReports"
+          expected = pathlib.Path(os.environ['RUNNER_TEMP']) / "diagnostic/PDF.app/Contents/MacOS/PDF"
+          for attempt in range(10):
+              for path in base.glob("PDF-*.ips"):
+                  if path.is_symlink() or path.stat().st_size > 8 * 1024 * 1024:
+                      continue
+                  report = json.loads(path.read_bytes().split(b'\n', 1)[1])
+                  if report.get('procName') != 'PDF' or pathlib.Path(report.get('procPath', '')).resolve() != expected.resolve():
+                      continue
+                  err = report.get('exception', {})
+                  print('Exception', err.get('type'), err.get('signal'))
+                  for thread in report.get('threads', []):
+                      if not thread.get('triggered'):
+                          continue
+                      for f in thread['frames'][:30]:
+                          print(report['usedImages'][f['imageIndex']].get('name'), f.get('symbol','?')[:240], f.get('imageOffset'))
+                  raise SystemExit()
+              time.sleep(2)
+          print('No matching process report available.')
+          PY
       - name: Keep the original observations separate from product validation
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -80,9 +80,24 @@ import Foundation
         // Keep all AXUIElement objects inside the worker and await only plain values.
         let title = window.title
         let width = Double(window.frame.width),height = Double(window.frame.height)
-        let client = await Task.detached(priority:.utility) {
-            OwnProcessAccessibilityClient.inspect(title:title,width:width,height:height)
-        }.value
+        // AX messaging blocks until the application services the request. Keep
+        // it off both MainActor and the Swift cooperative thread pool. Only the
+        // cancellation flag and the finished value cross the queue boundary.
+        try Task.checkCancellation()
+        let cancellation = Progress(totalUnitCount: 1)
+        let client: OwnAXSnapshot = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    let snapshot = autoreleasepool {
+                        var worker = OwnProcessAccessibilityClient(cancellation: cancellation)
+                        return worker.inspect(title: title, width: width, height: height)
+                    }
+                    continuation.resume(returning: snapshot)
+                }
+            }
+        } onCancel: {
+            cancellation.cancel()
+        }
         try Task.checkCancellation()
         // A real client request can materialize SwiftUI's virtual providers. Inspect
         // providers afterwards as well, without private activation flags or fake IDs.
@@ -189,84 +204,112 @@ private struct OwnAXSnapshot:Sendable {
 }
 
 /// Public API only. Runs away from MainActor so the app can service its own AX IPC.
-private enum OwnProcessAccessibilityClient {
+/// Each inspection owns its snapshot and visited elements. Mutating methods
+/// use a single, worker-local value throughout the recursive traversal, avoiding
+/// shared closure captures across synchronous AX calls and error bookkeeping.
+private struct OwnProcessAccessibilityClient {
     static let actionable:Set<String> = ["AXButton","AXCheckBox","AXRadioButton","AXPopUpButton","AXComboBox","AXTextField","AXSlider","AXMenuButton"]
-    static func inspect(title:String,width:Double,height:Double) -> OwnAXSnapshot {
-        let started = ProcessInfo.processInfo.systemUptime
-        let pid = getpid()
-        var result = OwnAXSnapshot(diagnostics:AccessibilityClientDiagnostics(status:"starting",processTrusted:AXIsProcessTrusted(),processID:pid))
+    private let cancellation: Progress
+    private let started: TimeInterval
+    private let deadline: TimeInterval
+    private let pid: pid_t
+    private var result: OwnAXSnapshot
+    private var seen: [CFHashCode: [AXUIElement]] = [:]
+
+    init(cancellation: Progress) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let process = getpid()
+        self.cancellation = cancellation
+        started = now
+        deadline = now + 12
+        pid = process
+        result = OwnAXSnapshot(diagnostics: AccessibilityClientDiagnostics(
+            status: "starting", processTrusted: AXIsProcessTrusted(), processID: process))
+    }
+
+    private mutating func finish(_ status:String,error:AXError? = nil) -> OwnAXSnapshot {
+        result.diagnostics.status = status
+        result.diagnostics.errorCode = error?.rawValue
+        result.diagnostics.durationSeconds = ProcessInfo.processInfo.systemUptime-started
+        return result
+    }
+
+    private mutating func bounded() -> Bool {
+        if result.diagnostics.traversalLimited || cancellation.isCancelled || ProcessInfo.processInfo.systemUptime >= deadline || result.nodes.count >= 6_000 {
+            result.diagnostics.traversalLimited = true
+            return false
+        }
+        return true
+    }
+
+    private mutating func attribute(_ element:AXUIElement,_ name:String) -> CFTypeRef? {
+        guard bounded() else { return nil }
+        // Messaging timeouts belong to each AXUIElement instance. A child's
+        // label may be read before visit(child); never rely on inheritance.
+        let timeoutStatus = AXUIElementSetMessagingTimeout(element,0.5)
+        guard timeoutStatus == .success else {
+            result.diagnostics.attributeErrors[String(timeoutStatus.rawValue),default:0] += 1
+            result.diagnostics.traversalLimited = true
+            return nil
+        }
+        var value:CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element,name as CFString,&value)
+        guard status == .success else {
+            result.diagnostics.attributeErrors[String(status.rawValue),default:0] += 1
+            if status == .cannotComplete { result.diagnostics.traversalLimited = true }
+            return nil
+        }
+        return value
+    }
+
+    private mutating func string(_ element:AXUIElement,_ name:String) -> String? { attribute(element,name) as? String }
+
+    private func own(_ element:AXUIElement) -> Bool {
+        var elementPID:pid_t = 0
+        return AXUIElementGetPid(element,&elementPID) == .success && elementPID == pid
+    }
+
+    private func elements(_ value:CFTypeRef?) -> [AXUIElement] {
+        guard let array = value as? [AnyObject] else { return [] }
+        return array.compactMap { object in
+            guard CFGetTypeID(object) == AXUIElementGetTypeID() else { return nil }
+            return Optional(object as! AXUIElement)
+        }.filter { own($0) }
+    }
+
+    private mutating func children(_ element:AXUIElement) -> [AXUIElement] {
+        let value = attribute(element,kAXChildrenAttribute)
+        return elements(value)
+    }
+
+    private mutating func name(_ element:AXUIElement,depth:Int = 0) -> String {
+        for key in [kAXDescriptionAttribute,kAXTitleAttribute,kAXPlaceholderValueAttribute,kAXHelpAttribute] {
+            if let value = string(element,key),!value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { return String(value.prefix(256)) }
+        }
+        guard depth < 2 else { return "" }
+        for child in children(element).prefix(12) {
+            if string(child,kAXRoleAttribute) == "AXStaticText",let text = string(child,kAXValueAttribute),!text.isEmpty { return String(text.prefix(256)) }
+        }
+        return ""
+    }
+
+    private mutating func visit(_ element:AXUIElement,parent:Int?,depth:Int) {
+        guard bounded() else { return }
+        guard depth <= 60 else { result.diagnostics.traversalLimited = true; return }
+        guard own(element) else { return }
+        let hash = CFHash(element)
+        if seen[hash]?.contains(where: { CFEqual($0,element) }) == true { return }
+        seen[hash,default:[]].append(element)
+        let index = result.nodes.count
+        let role = string(element,kAXRoleAttribute) ?? "unknown"
+        let identifier = string(element,kAXIdentifierAttribute)
+        let label = name(element)
+        result.nodes.append(OwnAXSnapshot.Node(index:index,parent:parent,role:role,identifier:identifier,name:label))
+        for child in children(element) { visit(child,parent:index,depth:depth+1) }
+    }
+
+    mutating func inspect(title:String,width:Double,height:Double) -> OwnAXSnapshot {
         let application = AXUIElementCreateApplication(pid)
-        let deadline = started+12
-        var seen:[CFHashCode:[AXUIElement]] = [:]
-        func finish(_ status:String,error:AXError? = nil) -> OwnAXSnapshot {
-            result.diagnostics.status = status
-            result.diagnostics.errorCode = error?.rawValue
-            result.diagnostics.durationSeconds = ProcessInfo.processInfo.systemUptime-started
-            return result
-        }
-        func bounded() -> Bool {
-            if result.diagnostics.traversalLimited || Task.isCancelled || ProcessInfo.processInfo.systemUptime >= deadline || result.nodes.count >= 6_000 {
-                result.diagnostics.traversalLimited = true
-                return false
-            }
-            return true
-        }
-        func attribute(_ element:AXUIElement,_ name:String) -> CFTypeRef? {
-            guard bounded() else { return nil }
-            // Messaging timeouts belong to each AXUIElement instance. A child's
-            // label may be read before visit(child); never rely on inheritance.
-            let timeoutStatus = AXUIElementSetMessagingTimeout(element,0.5)
-            guard timeoutStatus == .success else {
-                result.diagnostics.attributeErrors[String(timeoutStatus.rawValue),default:0] += 1
-                result.diagnostics.traversalLimited = true
-                return nil
-            }
-            var value:CFTypeRef?
-            let status = AXUIElementCopyAttributeValue(element,name as CFString,&value)
-            guard status == .success else {
-                result.diagnostics.attributeErrors[String(status.rawValue),default:0] += 1
-                if status == .cannotComplete { result.diagnostics.traversalLimited = true }
-                return nil
-            }
-            return value
-        }
-        func string(_ element:AXUIElement,_ name:String) -> String? { attribute(element,name) as? String }
-        func own(_ element:AXUIElement) -> Bool {
-            var elementPID:pid_t = 0
-            return AXUIElementGetPid(element,&elementPID) == .success && elementPID == pid
-        }
-        func elements(_ value:CFTypeRef?) -> [AXUIElement] {
-            guard let array = value as? [AnyObject] else { return [] }
-            return array.compactMap { object in
-                guard CFGetTypeID(object) == AXUIElementGetTypeID() else { return nil }
-                return Optional(object as! AXUIElement)
-            }.filter { own($0) }
-        }
-        func children(_ element:AXUIElement) -> [AXUIElement] { elements(attribute(element,kAXChildrenAttribute)) }
-        func name(_ element:AXUIElement,depth:Int = 0) -> String {
-            for key in [kAXDescriptionAttribute,kAXTitleAttribute,kAXPlaceholderValueAttribute,kAXHelpAttribute] {
-                if let value = string(element,key),!value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { return String(value.prefix(256)) }
-            }
-            guard depth < 2 else { return "" }
-            for child in children(element).prefix(12) {
-                if string(child,kAXRoleAttribute) == "AXStaticText",let text = string(child,kAXValueAttribute),!text.isEmpty { return String(text.prefix(256)) }
-            }
-            return ""
-        }
-        func visit(_ element:AXUIElement,parent:Int?,depth:Int) {
-            guard bounded() else { return }
-            guard depth <= 60 else { result.diagnostics.traversalLimited = true; return }
-            guard own(element) else { return }
-            let hash = CFHash(element)
-            if seen[hash,default:[]].contains(where: { CFEqual($0,element) }) { return }
-            seen[hash,default:[]].append(element)
-            let index = result.nodes.count
-            let role = string(element,kAXRoleAttribute) ?? "unknown"
-            let identifier = string(element,kAXIdentifierAttribute)
-            let label = name(element)
-            result.nodes.append(OwnAXSnapshot.Node(index:index,parent:parent,role:role,identifier:identifier,name:label))
-            for child in children(element) { visit(child,parent:index,depth:depth+1) }
-        }
         var rawWindows:CFTypeRef?
         let applicationTimeout = AXUIElementSetMessagingTimeout(application,0.5)
         guard applicationTimeout == .success else {
@@ -291,6 +334,7 @@ private enum OwnProcessAccessibilityClient {
         result.diagnostics.matchingWindowCount = matches.count
         guard matches.count == 1,let selected = matches.first else { return finish(matches.isEmpty ? "own-window-not-matched" : "ambiguous-own-window") }
         visit(selected,parent:nil,depth:0)
-        return finish(result.diagnostics.traversalLimited ? "own-window-traversal-limited" : "own-window-read")
+        let status = result.diagnostics.traversalLimited ? "own-window-traversal-limited" : "own-window-read"
+        return finish(status)
     }
 }

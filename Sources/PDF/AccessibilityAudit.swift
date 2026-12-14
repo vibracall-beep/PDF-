@@ -76,27 +76,15 @@ import Foundation
         return Report(windowTitle:window.title,nodes:nodes,findings:findings,missingRequiredIdentifiers:missing,keyboardViewOrder:keyViewOrder(window),traversalLimited:limited)
     }
     @discardableResult static func write(window:NSWindow,to destination:URL,requiredIdentifiers:[String] = []) async throws -> Report {
-        // AX client requests can synchronously message this process's main run loop.
-        // Keep all AXUIElement objects inside the worker and await only plain values.
-        let title = window.title
-        let width = Double(window.frame.width),height = Double(window.frame.height)
-        // AX messaging blocks until the application services the request. Keep
-        // it off both MainActor and the Swift cooperative thread pool. Only the
-        // cancellation flag and the finished value cross the queue boundary.
+        // This client only reads our own process. On macOS 27 AppKit can
+        // invoke SwiftUI providers inline on the AX caller's thread. Keep
+        // that traversal on MainActor, just like the native view pass below.
+        // Never move this code to a detached task or target a different PID.
         try Task.checkCancellation()
-        let cancellation = Progress(totalUnitCount: 1)
-        let client: OwnAXSnapshot = await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .utility).async {
-                    let snapshot = autoreleasepool {
-                        var worker = OwnProcessAccessibilityClient(cancellation: cancellation)
-                        return worker.inspect(title: title, width: width, height: height)
-                    }
-                    continuation.resume(returning: snapshot)
-                }
-            }
-        } onCancel: {
-            cancellation.cancel()
+        let client = autoreleasepool {
+            var reader = OwnProcessAccessibilityClient()
+            return reader.inspect(title: window.title, width: Double(window.frame.width),
+                                  height: Double(window.frame.height))
         }
         try Task.checkCancellation()
         // A real client request can materialize SwiftUI's virtual providers. Inspect
@@ -203,23 +191,19 @@ private struct OwnAXSnapshot:Sendable {
     var nodes:[Node] = []
 }
 
-/// Public API only. Runs away from MainActor so the app can service its own AX IPC.
-/// Each inspection owns its snapshot and visited elements. Mutating methods
-/// use a single, worker-local value throughout the recursive traversal, avoiding
-/// shared closure captures across synchronous AX calls and error bookkeeping.
-private struct OwnProcessAccessibilityClient {
+/// The public client can synchronously reenter this app's view providers.
+/// Keep each bounded inspection local and main-actor isolated throughout.
+@MainActor private struct OwnProcessAccessibilityClient {
     static let actionable:Set<String> = ["AXButton","AXCheckBox","AXRadioButton","AXPopUpButton","AXComboBox","AXTextField","AXSlider","AXMenuButton"]
-    private let cancellation: Progress
     private let started: TimeInterval
     private let deadline: TimeInterval
     private let pid: pid_t
     private var result: OwnAXSnapshot
     private var seen: [CFHashCode: [AXUIElement]] = [:]
 
-    init(cancellation: Progress) {
+    init() {
         let now = ProcessInfo.processInfo.systemUptime
         let process = getpid()
-        self.cancellation = cancellation
         started = now
         deadline = now + 12
         pid = process
@@ -235,7 +219,7 @@ private struct OwnProcessAccessibilityClient {
     }
 
     private mutating func bounded() -> Bool {
-        if result.diagnostics.traversalLimited || cancellation.isCancelled || ProcessInfo.processInfo.systemUptime >= deadline || result.nodes.count >= 6_000 {
+        if result.diagnostics.traversalLimited || Task.isCancelled || ProcessInfo.processInfo.systemUptime >= deadline || result.nodes.count >= 6_000 {
             result.diagnostics.traversalLimited = true
             return false
         }

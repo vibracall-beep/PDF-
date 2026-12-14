@@ -1,4 +1,4 @@
-name: Observe repeated macOS 27 accessibility traversal (diagnostic only)
+name: Locate macOS 27 accessibility interruption in our own preview process
 on:
   push:
     branches: ['codex/pdf-07-diagnostico-ax']
@@ -25,51 +25,24 @@ jobs:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
           run-id: '49015732684'
-      - name: Verify and install only the diagnostic binary from the failed job
+      - name: Check the original tar and its code signature
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = d94d1c994fb950e3abb5a558ccba6eb96df0efa3
           sw_vers
-          cmp scripts/install-binary.sh "$RUNNER_TEMP/original/install-binary.sh"
-          bash scripts/install-binary.sh "$RUNNER_TEMP/original/PDF-arm64.tar.gz" \
-            219d32b919c9634c0896b68cbaf61c5baf154acdd6ffe2fb0b6b5872c0460064 "$RUNNER_TEMP/diagnostic"
-      - name: Exercise three independent GUI processes and check every complete original
-        id: observe
+          cd "$RUNNER_TEMP"
+          echo '219d32b919c9634c0896b68cbaf61c5baf154acdd6ffe2fb0b6b5872c0460064  original/PDF-arm64.tar.gz' | shasum -a 256 -c -
+          tar -xzf original/PDF-arm64.tar.gz
+          cmp PDF-distribution/manifest.json original/distribution-manifest.json
+          codesign --verify --deep --strict PDF-distribution/PDF.app
+      - name: Trace only the owned PDF preview and verify its output
         run: |
           set -euo pipefail
-          for observation in 1 2 3; do
-            folder="$RUNNER_TEMP/observation-$observation"
-            mkdir -m 700 "$folder"
-            python3 scripts/run-with-timeout.py --seconds 300 --sample-on-timeout -- \
-              "$RUNNER_TEMP/diagnostic/PDF.app/Contents/MacOS/PDF" --render-preview "$folder/PDF-preview.png"
-            python3 scripts/check_preview_artifacts.py "$folder"
-            echo "Observation $observation completed"
-          done
-      - name: Report exception type and triggered stack for this process only
-        if: failure() && steps.observe.outcome == 'failure'
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib, time
-          base = pathlib.Path.home() / "Library/Logs/DiagnosticReports"
-          expected = pathlib.Path(os.environ['RUNNER_TEMP']) / "diagnostic/PDF.app/Contents/MacOS/PDF"
-          for attempt in range(10):
-              for path in base.glob("PDF-*.ips"):
-                  if path.is_symlink() or path.stat().st_size > 8 * 1024 * 1024:
-                      continue
-                  report = json.loads(path.read_bytes().split(b'\n', 1)[1])
-                  if report.get('procName') != 'PDF' or pathlib.Path(report.get('procPath', '')).resolve() != expected.resolve():
-                      continue
-                  err = report.get('exception', {})
-                  print('Exception', err.get('type'), err.get('signal'))
-                  for thread in report.get('threads', []):
-                      if not thread.get('triggered'):
-                          continue
-                      for f in thread['frames'][:30]:
-                          print(report['usedImages'][f['imageIndex']].get('name'), f.get('symbol','?')[:240], f.get('imageOffset'))
-                  raise SystemExit()
-              time.sleep(2)
-          print('No matching process report available.')
-          PY
+          folder="$RUNNER_TEMP/observation-1"
+          mkdir -m 700 "$folder"
+          xcrun lldb --batch -o 'settings set target.disable-aslr false' -o run \
+            -k 'thread backtrace -c 60' -k 'thread backtrace all -c 10' \
+            -- "$RUNNER_TEMP/PDF-distribution/PDF.app/Contents/MacOS/PDF" --render-preview "$folder/PDF-preview.png"
+          python3 scripts/check_preview_artifacts.py "$folder"
       - name: Keep the original observations separate from product validation
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -1,0 +1,104 @@
+name: Check one macOS 26 archive independently on Linux
+on:
+  push:
+    branches: ['codex/pdf-07-diagnostico-ax']
+    paths: ['.github/workflows/check-approved-tar.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  inspect-approved-tar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 18e8e5c7bc6238842a1e6278f6a1d3402f17a163
+          persist-credentials: false
+      - name: Check repository, run, artifact and original ZIP digest
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 18e8e5c7bc6238842a1e6278f6a1d3402f17a163
+          test "$GITHUB_REPOSITORY" = vibracall-beep/PDF-
+          PYTHONPATH=diagnostics python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          import deliver_binary as delivery
+          repo=os.environ['GITHUB_REPOSITORY']
+          api=delivery.evidence.GitHub(repo)
+          prefix='/actions/runs/49206878648'
+          run=api.json(prefix)
+          jobs=api.json(prefix+'/jobs?per_page=100')['jobs']
+          arts=api.json(prefix+'/artifacts?per_page=100')['artifacts']
+          origin=delivery.portable.validate_origin(run,jobs,arts,'49206878648','18e8e5c7bc6238842a1e6278f6a1d3402f17a163',repo)
+          assert origin['sourceArtifactID']==16718110605
+          artifact,=[item for item in arts if item['id']==origin['sourceArtifactID']]
+          assert artifact['digest']=='sha256:56c67f1f1a467c0e44f13af70718ab2a5f0ab3642f95d232d084cfddf8fe2baf' and artifact['size_in_bytes']==1449246871
+          delivery.download_artifact(api,artifact,Path(os.environ['RUNNER_TEMP'])/'binary.zip',delivery.MAX_ARCHIVE)
+          PYTHON
+          echo '56c67f1f1a467c0e44f13af70718ab2a5f0ab3642f95d232d084cfddf8fe2baf  '"$RUNNER_TEMP/binary.zip" | sha256sum -c -
+      - name: Verify bytes, modes, links, storage, manifest, installer and binary checks without executing the app
+        run: |
+          PYTHONPATH=diagnostics python3 - <<'PYTHON'
+          import tarfile,hashlib,os,posixpath,stat,sys,json
+          from pathlib import Path
+          def examine(filename,manifest):
+           index=manifest['files']
+           found={}
+           storage={'schemaVersion':1,'distributionBytes':0,'bundleBytes':0,'distributionEntries':1,'bundleEntries':0}
+           processed=set()
+           with tarfile.open(filename,'r|gz',bufsize=1024*1024) as tar:
+            for i,t in enumerate(tar):
+             assert i<250000 and 0<=t.size<=12*1024**3
+             assert t.name not in processed and posixpath.normpath(t.name)==t.name and '..' not in t.name.split('/')
+             processed.add(t.name)
+             if i==0:assert t.name=='PDF-distribution' and t.isdir();continue
+             assert t.name.startswith('PDF-distribution/')
+             k=t.name.split('/',1)[1]
+             if i==1:
+              assert k=='manifest.json' and t.isfile() and 0<t.size<=32*1024**2
+              assert json.loads(tar.extractfile(t).read())==manifest
+              continue
+             storage['distributionEntries']+=1
+             bundled=k=='PDF.app' or k.startswith('PDF.app/')
+             if bundled:storage['bundleEntries']+=1
+             if t.isdir():continue
+             if t.issym():
+              dst=posixpath.normpath(posixpath.join(posixpath.dirname(t.name),t.linkname))
+              assert dst.startswith('PDF-distribution/')
+              found[k]={'type':'symlink','target':t.linkname}
+             elif t.isreg() or t.islnk():
+              if t.islnk():
+               assert t.linkname.startswith('PDF-distribution/')
+               ref=found[t.linkname.split('/',1)[1]]
+               assert ref['type']=='file' and ref['mode']==stat.S_IMODE(t.mode)
+               found[k]=ref
+              else:
+               with tar.extractfile(t) as f:h=hashlib.file_digest(f,'sha256').hexdigest()
+               found[k]=dict(type='file',size=t.size,mode=stat.S_IMODE(t.mode),sha256=h)
+              storage['distributionBytes']+=found[k]['size']
+              if bundled:storage['bundleBytes']+=found[k]['size']
+             else:raise ValueError('unexpected type '+k)
+             assert found[k]==index[k],k
+           assert found==index
+           assert storage==manifest['storageRequirements'],(storage,manifest['storageRequirements'])
+           return dict(members=len(processed),manifestEntries=len(found),files=sum(a['type']=='file' for a in found.values()),symlinks=sum(a['type']=='symlink' for a in found.values()),storage=storage)
+
+          import deliver_binary as delivery
+          root = Path(os.environ['RUNNER_TEMP'])
+          src = root / 'binary.zip'
+          assert src.stat().st_size == 1449246871
+          out = root / 'inspection'
+          delivery.delivery_archives.extract_zip(src,out,delivery.BINARY_CONTENTS)
+          path = out/'PDF-arm64.tar.gz'
+          assert (out/'install-binary.sh').read_bytes()==Path('scripts/install-binary.sh').read_bytes()
+          with path.open('rb') as f:
+              measured=hashlib.file_digest(f,'sha256').hexdigest()
+          assert measured=='6e17b9c19690d1b2e020f8297371b09c499af213ad3c84a9a85123ff5a324839'
+          origin=dict(sourceCommit='18e8e5c7bc6238842a1e6278f6a1d3402f17a163',sourceRunID=49206878648,sourceArtifactID=16718110605,expectedArchiveSHA256=measured)
+          checks=delivery.portable.verify_archive(out,origin)
+          review=examine(path,json.loads((out/'distribution-manifest.json').read_bytes()))
+          print('Archive checked',json.dumps(dict(verification=checks,tar=review),sort_keys=True))
+          PYTHON

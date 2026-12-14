@@ -1,4 +1,4 @@
-name: Compare toolbar settings during macOS 27 AX traversal (diagnostic only)
+name: Observe repeated macOS 27 accessibility traversal (diagnostic only)
 on:
   push:
     branches: ['codex/pdf-07-diagnostico-ax']
@@ -8,62 +8,93 @@ permissions:
   actions: read
 jobs:
   observe-original:
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [unchanged, scheme-only, background-only, inherited]
-    name: inspect-${{ matrix.variant }}
+    name: observe-candidate
     runs-on: xcode-27
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: d9e144a3734ae9c3d9546aa53da9c0603f3eb8ff
+          ref: 18e8e5c7bc6238842a1e6278f6a1d3402f17a163
           persist-credentials: false
-      - name: Prepare each controlled variation of the window
+      - name: Install the candidate separately from the release matrix
         env:
-          VARIANT: ${{ matrix.variant }}
+          PDF_INSTALL_DIR: ${{ runner.temp }}/diagnostic
+          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = 18e8e5c7bc6238842a1e6278f6a1d3402f17a163
           sw_vers
-          xcrun swift --version
-          python3 - <<'PYTHON'
-          import os, pathlib
-          p=pathlib.Path('Sources/PDF/PDFApp.swift')
-          s=p.read_text()
-          for condition,modifier in [('scheme-only','.toolbarBackgroundVisibility('),('background-only','.toolbarColorScheme(')]:
-              if os.environ['VARIANT'] in (condition,'inherited'):
-                  assert s.count(modifier)==1
-                  s=''.join(line for line in s.splitlines(True) if modifier not in line)
-          p.write_text(s)
-          PYTHON
-          git diff --stat
           xcrun swift build -c release --arch arm64 --jobs 3
           python3 scripts/prepare-window-audit-bundle.py \
             --binary "$(xcrun swift build -c release --arch arm64 --show-bin-path)/PDF" \
-            --destination "$RUNNER_TEMP/diagnostic/PDF.app"
+            --destination "$RUNNER_TEMP/first-ax/PDF.app"
       - name: Inspect the owned minimal application under LLDB
         run: |
           set -euo pipefail
-          folder="$RUNNER_TEMP/observation-1"
+          folder="$RUNNER_TEMP/first-ax-check"
           mkdir -m 700 "$folder"
           xcrun lldb --batch -o 'settings set target.disable-aslr false' -o run \
             -k 'thread backtrace -c 45' -k 'thread backtrace all -c 6' \
-            -- "$RUNNER_TEMP/diagnostic/PDF.app/Contents/MacOS/PDF" --render-preview "$folder/PDF-preview.png"
+            -- "$RUNNER_TEMP/first-ax/PDF.app/Contents/MacOS/PDF" --render-preview "$folder/PDF-preview.png"
           # Only the first accessibility traversal is in scope. The minimal
           # app cannot complete engine-backed previews, or be distributed.
           python3 - <<'PYTHON'
           import os,json,pathlib
-          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'observation-1'
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'first-ax-check'
           d=json.loads((p/'PDF-preview.accessibility.json').read_bytes())
           print("First traversal",d['client']['status'],len(d['nodes']))
           assert d['client']['status']=='own-window-read' and not d['traversalLimited'] and not d['missingRequiredIdentifiers']
           PYTHON
+      - name: Build and install the full product for three runs
+        env:
+          PDF_INSTALL_DIR: ${{ runner.temp }}/diagnostic
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          brew list --versions qpdf || brew install qpdf
+          bash scripts/install-mac.sh
+      - name: Exercise three independent GUI processes and check every complete original
+        id: observe
+        run: |
+          set -euo pipefail
+          for observation in 1 2 3; do
+            folder="$RUNNER_TEMP/observation-$observation"
+            mkdir -m 700 "$folder"
+            python3 scripts/run-with-timeout.py --seconds 300 --sample-on-timeout -- \
+              "$RUNNER_TEMP/diagnostic/PDF.app/Contents/MacOS/PDF" --render-preview "$folder/PDF-preview.png"
+            python3 scripts/check_preview_artifacts.py "$folder"
+            echo "Observation $observation completed"
+          done
+      - name: Report exception type and triggered stack for this process only
+        if: failure() && steps.observe.outcome == 'failure'
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, time
+          base = pathlib.Path.home() / "Library/Logs/DiagnosticReports"
+          expected = pathlib.Path(os.environ['RUNNER_TEMP']) / "diagnostic/PDF.app/Contents/MacOS/PDF"
+          for attempt in range(10):
+              for path in base.glob("PDF-*.ips"):
+                  if path.is_symlink() or path.stat().st_size > 8 * 1024 * 1024:
+                      continue
+                  report = json.loads(path.read_bytes().split(b'\n', 1)[1])
+                  if report.get('procName') != 'PDF' or pathlib.Path(report.get('procPath', '')).resolve() != expected.resolve():
+                      continue
+                  err = report.get('exception', {})
+                  print('Exception', err.get('type'), err.get('signal'))
+                  for thread in report.get('threads', []):
+                      if not thread.get('triggered'):
+                          continue
+                      for f in thread['frames'][:30]:
+                          print(report['usedImages'][f['imageIndex']].get('name'), f.get('symbol','?')[:240], f.get('imageOffset'))
+                  raise SystemExit()
+              time.sleep(2)
+          print('No matching process report available.')
+          PY
       - name: Keep the original observations separate from product validation
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: PDF-AX-${{ matrix.variant }}-diagnostic-only
+          name: PDF-accessibility-observations-diagnostic-only
           path: ${{ runner.temp }}/observation-*
           if-no-files-found: ignore
           retention-days: 7

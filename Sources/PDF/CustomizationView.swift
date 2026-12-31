@@ -79,7 +79,7 @@ struct CustomizationView:View {
                 }
             }
             Picker("Organização",selection:$preferences.state.layout) { Text("Grade").tag("grid"); Text("Lista").tag("list") }.pickerStyle(.segmented)
-            Picker("Espaçamento",selection:$preferences.state.density) { Text("Compacto").tag("compact"); Text("Equilibrado").tag("comfortable"); Text("Amplo").tag("spacious") }
+            Picker("Espaçamento",selection:$preferences.state.density) { Text("Compacto").tag("compact"); Text("Equilibrado").tag("comfortable"); Text("Amplo").tag("spacious") }.accessibilityLabel("Espaçamento")
             range("Largura mínima dos cartões",value:$preferences.state.cardWidth,in:180...380,suffix:"pt").disabled(preferences.state.layout == "list")
             range("Texto das ferramentas e navegação",value:$preferences.state.fontSize,in:11...20,suffix:"pt")
             range("Ícones das ferramentas",value:$preferences.state.iconSize,in:16...40,suffix:"pt")
@@ -88,16 +88,16 @@ struct CustomizationView:View {
             Toggle("Agrupar ferramentas por categoria",isOn:$preferences.state.groupByCategory)
             Toggle("Mostrar mensagem de boas-vindas",isOn:$preferences.state.showHero)
             Toggle("Mostrar documentos recentes",isOn:$preferences.state.showRecent)
-            Picker("Fundo",selection:$preferences.state.backgroundStyle) { Text("Degradê suave").tag("gradient"); Text("Cor do sistema").tag("plain") }
+            Picker("Fundo",selection:$preferences.state.backgroundStyle) { Text("Degradê suave").tag("gradient"); Text("Cor do sistema").tag("plain") }.accessibilityLabel("Fundo")
             Divider()
-            Picker("Superfícies",selection:$preferences.state.glassStyle) { Text("Liquid Glass").tag("glass"); Text("Fosco").tag("frosted"); Text("Opaco").tag("opaque") }.disabled(reduceTransparency)
+            Picker("Superfícies",selection:$preferences.state.glassStyle) { Text("Liquid Glass").tag("glass"); Text("Fosco").tag("frosted"); Text("Opaco").tag("opaque") }.accessibilityLabel("Superfícies").disabled(reduceTransparency)
             range("Transparência",value:$preferences.state.glassTransparency,in:0...0.9,suffix:"",multiplier:100).disabled(reduceTransparency || preferences.state.glassStyle == "opaque")
             if reduceTransparency { Text("Reduzir transparência está ativo no macOS. As superfícies são opacas enquanto essa preferência estiver ativa.").font(.caption).foregroundStyle(.secondary) }
             Divider()
             Toggle("Animar navegação, cartões e transições",isOn:$preferences.state.animationsEnabled).disabled(reduceMotion)
             if reduceMotion { Text("Reduzir movimento está ativo no macOS. As animações e a ampliação ao passar o mouse ficam desativadas.").font(.caption).foregroundStyle(.secondary) }
             Group {
-                Picker("Movimento",selection:$preferences.state.animationStyle) { Text("Suave").tag("gentle"); Text("Elástico").tag("spring"); Text("Rápido").tag("quick") }
+                Picker("Movimento",selection:$preferences.state.animationStyle) { Text("Suave").tag("gentle"); Text("Elástico").tag("spring"); Text("Rápido").tag("quick") }.accessibilityLabel("Movimento")
                 range("Duração",value:$preferences.state.animationDuration,in:0.1...0.8,suffix:"ms",multiplier:1000)
                 range("Ampliação ao passar o mouse",value:$preferences.state.hoverScale,in:1...1.07,suffix:"%",multiplier:100)
             }.disabled(reduceMotion || !preferences.state.animationsEnabled)
@@ -142,7 +142,7 @@ struct CustomizationView:View {
     }
     var navigationSettings:some View {
         VStack(alignment:.leading,spacing:16) {
-            Picker("Aparência da navegação",selection:$preferences.state.sidebarStyle) { Text("Ícones e nomes").tag("both"); Text("Só ícones").tag("icons"); Text("Só nomes").tag("labels") }
+            Picker("Aparência da navegação",selection:$preferences.state.sidebarStyle) { Text("Ícones e nomes").tag("both"); Text("Só ícones").tag("icons"); Text("Só nomes").tag("labels") }.accessibilityLabel("Aparência da navegação")
             range("Largura da navegação",value:$preferences.state.sidebarWidth,in:190...320,suffix:"pt").disabled(preferences.state.sidebarStyle == "icons")
             Text("Arraste pela alça ou use as setas para mudar a ordem. Altere nomes e ícones das seções; Início permanece acessível para restaurar seus ajustes.").font(.caption).foregroundStyle(.secondary)
             ForEach(Array(preferences.state.sidebar.enumerated()),id:\.element.id) { index,item in
@@ -215,9 +215,9 @@ struct ReaderCustomizationControls:View {
     private var effectiveAutoScale: Bool { model.activeSession?.autoScale ?? defaultAutoScale }
     var body:some View {
         VStack(alignment:.leading,spacing:16) {
-            Picker("Modo de leitura",selection:$mode) { Text("Contínuo").tag(0); Text("Página única").tag(1); Text("Duas páginas").tag(2) }
-            Picker("Direção",selection:$direction) { Text("Vertical").tag("vertical"); Text("Horizontal").tag("horizontal") }
-            Picker("Área da página",selection:$box) { Text("Área recortada").tag("crop"); Text("Página inteira").tag("media") }
+            Picker("Modo de leitura",selection:$mode) { Text("Contínuo").tag(0); Text("Página única").tag(1); Text("Duas páginas").tag(2) }.accessibilityLabel("Modo de leitura")
+            Picker("Direção",selection:$direction) { Text("Vertical").tag("vertical"); Text("Horizontal").tag("horizontal") }.accessibilityLabel("Direção")
+            Picker("Área da página",selection:$box) { Text("Área recortada").tag("crop"); Text("Página inteira").tag("media") }.accessibilityLabel("Área da página")
             ColorPicker("Fundo da área de leitura",selection:Binding(get:{ AppearanceColor.color(background) },set:{ background = AppearanceColor.hex($0) }),supportsOpacity:false)
             Toggle("Separar visualmente as páginas",isOn:$pageBreaks)
             Toggle("Ajustar zoom à janela",isOn:Binding(get:{ effectiveAutoScale },set:{ model.setReaderMagnification(autoScale: $0) }))
@@ -229,7 +229,7 @@ struct ReaderCustomizationControls:View {
             }.disabled(effectiveAutoScale)
             Text("Estes controles ajustam a aba ativa e o padrão para novos documentos. Cada aba mantém seu zoom ao alternar perfis.").font(.caption).foregroundStyle(.secondary)
             Toggle("Mostrar abas dos documentos",isOn:$showTabs)
-            Picker("Leitura simultânea",selection:$splitDirection) { Text("Lado a lado").tag("horizontal"); Text("Empilhada").tag("vertical") }
+            Picker("Leitura simultânea",selection:$splitDirection) { Text("Lado a lado").tag("horizontal"); Text("Empilhada").tag("vertical") }.accessibilityLabel("Leitura simultânea")
             Toggle("Mostrar miniaturas e sumário",isOn:$sidebar)
             Toggle("Mostrar barra de anotações",isOn:$annotations)
             Divider()

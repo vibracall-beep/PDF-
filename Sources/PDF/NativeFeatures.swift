@@ -579,7 +579,7 @@ struct NativeFeaturesView: View {
                 Picker("Scanner", selection: $scanner.selectedID) {
                     Text("Selecionar dispositivo").tag("")
                     ForEach(scanner.devices, id: \.self) { device in Text(device.name ?? "Scanner").tag(scanner.identity(device)) }
-                }
+                }.accessibilityLabel("Scanner")
                 Button("Importar imagens…") { scanner.importImages() }
             }
             if let folder = scanner.folder {
@@ -615,7 +615,7 @@ struct NativeFeaturesView: View {
             Text("Reconheça o texto do PDF aberto com processamento local. O aplicativo usa Apple Vision e, se esse motor falhar durante o reconhecimento, tenta o Tesseract instalado. O resultado informa qual motor foi usado.")
             Text("Use em documentos digitalizados. A reconstrução não conserva formulários, links, anotações ou assinaturas digitais. Páginas que já contêm texto podem ganhar texto duplicado; use OCRmyPDF para ignorá-las automaticamente.").font(.caption).foregroundStyle(.secondary)
             Text((model.savedDocumentURL ?? model.url)?.lastPathComponent ?? "Abra primeiro um documento no leitor.").font(.headline)
-            Picker("Idioma principal", selection: $language) { Text("Português e inglês").tag("pt"); Text("Inglês").tag("en") }
+            Picker("Idioma principal", selection: $language) { Text("Português e inglês").tag("pt"); Text("Inglês").tag("en") }.accessibilityLabel("Idioma principal")
             Toggle("Melhorar contraste para reconhecimento com Metal", isOn: $enhanceContrast)
             Text("O ajuste atua na imagem usada pelo OCR, preservando a aparência das páginas de saída.").font(.caption).foregroundStyle(.secondary)
             HStack {

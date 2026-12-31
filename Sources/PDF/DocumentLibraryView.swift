@@ -165,6 +165,7 @@ struct DocumentLibraryView: View {
                 }.disabled(unavailable)
                 Spacer()
                 Button { editingFolder = nil; folderName = ""; showFolderEditor = true } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("Salvar os filtros atuais como pasta inteligente")
                     .help("Salvar os filtros atuais como pasta inteligente").disabled(unavailable)
                 if let folder = library.smartFolders.first(where: { $0.id == selectedFolder }) {
                     Menu {
@@ -176,21 +177,22 @@ struct DocumentLibraryView: View {
                                 return "Pasta inteligente removida. Os PDFs continuam na biblioteca."
                             }
                         }
-                    } label: { Image(systemName: "ellipsis.circle") }.disabled(unavailable)
+                    } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("Opções da pasta inteligente").disabled(unavailable)
                 }
             }
             TextField("Buscar título, coleção ou etiquetas", text: $filter.text).textFieldStyle(.roundedBorder)
             Picker("Filtro inteligente", selection: $filter.mode) {
                 ForEach(LibrarySmartFilter.Mode.allCases) { Text($0.title).tag($0) }
-            }
+            }.accessibilityLabel("Filtro inteligente").accessibilityIdentifier("pdf.library.filter.mode")
             Picker("Coleção", selection: $filter.collection) {
                 Text("Todas as coleções").tag("")
                 ForEach(collectionOptions, id: \.self) { Text($0).tag($0) }
-            }
+            }.accessibilityLabel("Coleção").accessibilityIdentifier("pdf.library.filter.collection")
             Picker("Etiqueta", selection: $filter.tag) {
                 Text("Todas as etiquetas").tag("")
                 ForEach(tagOptions, id: \.self) { Text($0).tag($0) }
-            }
+            }.accessibilityLabel("Etiqueta").accessibilityIdentifier("pdf.library.filter.tag")
             DisclosureGroup("Datas da versão atual") {
                 dateFilter("A partir de", value: $filter.modifiedAfter, endOfDay: false)
                 dateFilter("Até", value: $filter.modifiedBefore, endOfDay: true)
@@ -212,7 +214,7 @@ struct DocumentLibraryView: View {
             }))
             if value.wrappedValue != nil {
                 DatePicker(label, selection: Binding(get: { value.wrappedValue ?? Date() }, set: { value.wrappedValue = dateBoundary($0, endOfDay: endOfDay) }), displayedComponents: .date)
-                    .labelsHidden()
+                    .labelsHidden().accessibilityLabel(label)
             }
         }
     }

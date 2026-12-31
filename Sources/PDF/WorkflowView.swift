@@ -744,7 +744,7 @@ private struct WorkflowStageEditor: View {
                 ForEach(WorkflowStage.archiveProfiles, id: \.self) { profile in
                     Text("PDF/A-" + profile).tag(profile)
                 }
-            }.frame(maxWidth: 350)
+            }.accessibilityLabel("Perfil de arquivamento").frame(maxWidth: 350)
             Text("Coloque esta etapa no fim do fluxo. O veraPDF verifica cada cópia antes de salvá-la.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -752,7 +752,7 @@ private struct WorkflowStageEditor: View {
             Picker("Idioma", selection: $stage.language) {
                 Text("Português + inglês").tag("por+eng"); Text("Português").tag("por"); Text("Inglês").tag("eng")
                 Text("Espanhol").tag("spa"); Text("Francês").tag("fra"); Text("Alemão").tag("deu")
-            }.frame(maxWidth: 350)
+            }.accessibilityLabel("Idioma").frame(maxWidth: 350)
             Text("Requer o mecanismo OCR e os idiomas selecionados instalados no Mac.").font(.caption).foregroundStyle(.secondary)
         }
         if stage.operation.isTerminal {
@@ -762,17 +762,17 @@ private struct WorkflowStageEditor: View {
                     Text("Texto vetorial existente").tag("vector")
                     Text("OCR das páginas").tag("ocr")
                     Text("Automática: OCR em digitalizações").tag("auto")
-                }
+                }.accessibilityLabel("Origem do texto")
                 Picker("Reconhecimento de tabelas", selection: $stage.tableDetection) {
                     Text("Grades com linhas").tag("ruled")
                     Text("Incluir colunas alinhadas sem bordas").tag("aligned")
-                }
+                }.accessibilityLabel("Reconhecimento de tabelas")
                 if stage.usesStructuredOCR { structuredOCROptions }
                 Text("A reconstrução de texto, tabelas e layout depende do documento. A origem automática usa OCR apenas em páginas com imagem e sem texto selecionável; a origem OCR força o reconhecimento.").font(.caption).foregroundStyle(.secondary)
             }
         }
         if stage.operation == .powerpoint {
-            Picker("Conteúdo dos slides", selection: $stage.exportMode) { Text("Objetos editáveis").tag("editable"); Text("Imagem de cada página").tag("image") }.frame(maxWidth: 420)
+            Picker("Conteúdo dos slides", selection: $stage.exportMode) { Text("Objetos editáveis").tag("editable"); Text("Imagem de cada página").tag("image") }.accessibilityLabel("Conteúdo dos slides").frame(maxWidth: 420)
         }
         if stage.operation == .jpg || stage.operation == .png {
             HStack {
@@ -796,7 +796,7 @@ private struct WorkflowStageEditor: View {
             Picker("Idioma do OCR", selection: $stage.ocrLanguage) {
                 Text("Português + inglês").tag("por+eng"); Text("Português").tag("por"); Text("Inglês").tag("eng")
                 Text("Espanhol").tag("spa"); Text("Francês").tag("fra"); Text("Alemão").tag("deu")
-            }.frame(maxWidth: 350)
+            }.accessibilityLabel("Idioma do OCR").frame(maxWidth: 350)
             HStack(spacing: 16) {
                 Text("OCR DPI (120–400)")
                 TextField("DPI", value: $stage.ocrDPI, format: .number).frame(width: 80).textFieldStyle(.roundedBorder)
@@ -826,15 +826,15 @@ private struct WorkflowStageEditor: View {
                     Text("Superior esquerda").tag("top-left"); Text("Superior centro").tag("top-center"); Text("Superior direita").tag("top-right")
                     Text("Centro").tag("center")
                     Text("Inferior esquerda").tag("bottom-left"); Text("Inferior centro").tag("bottom-center"); Text("Inferior direita").tag("bottom-right")
-                }.frame(maxWidth: 300)
+                }.accessibilityLabel("Posição").frame(maxWidth: 300)
                 Text("Fonte")
-                TextField("Pontos", value: $stage.fontSize, format: .number).frame(width: 60).textFieldStyle(.roundedBorder)
+                TextField("Pontos", value: $stage.fontSize, format: .number).accessibilityLabel("Tamanho da fonte em pontos").frame(width: 60).textFieldStyle(.roundedBorder)
                 Text("Margem")
-                TextField("Pontos", value: $stage.margin, format: .number).frame(width: 60).textFieldStyle(.roundedBorder)
+                TextField("Pontos", value: $stage.margin, format: .number).accessibilityLabel("Margem em pontos").frame(width: 60).textFieldStyle(.roundedBorder)
             }
             HStack {
                 Text("Opacidade").font(.caption)
-                Slider(value: $stage.opacity, in: 0...1).frame(maxWidth: 240)
+                Slider(value: $stage.opacity, in: 0...1).accessibilityLabel("Opacidade").frame(maxWidth: 240)
                 Text(stage.opacity, format: .percent.precision(.fractionLength(0))).font(.caption.monospacedDigit()).frame(width: 44)
             }
         }

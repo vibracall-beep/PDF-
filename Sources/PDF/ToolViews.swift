@@ -312,7 +312,7 @@ struct ToolConfigurationView: View {
                         ForEach(presetStore.entries(for:tool.id)) { preset in
                             Text(preset.name + (presetStore.defaultIDs[tool.id] == preset.id ? " · padrão" : "")).tag(Optional(preset.id))
                         }
-                    }.onChange(of:presetID) { _, id in
+                    }.accessibilityLabel("Configuração").onChange(of:presetID) { _, id in
                         if let value = presetStore.presets.first(where:{ $0.id == id && $0.toolID == tool.id }) { apply(value.options) }
                     }
                     Button("Salvar como…") { savePreset() }
@@ -471,7 +471,7 @@ struct ToolConfigurationView: View {
     }
     @ViewBuilder var optionsSection: some View {
         if tool.id == "edit" {
-            Picker("Editar",selection:$editMode) { Text("Adicionar texto").tag("text"); Text("Substituir texto").tag("edit"); Text("Inserir imagem").tag("image"); Text("Desenhar forma").tag("shape") }
+            Picker("Editar",selection:$editMode) { Text("Adicionar texto").tag("text"); Text("Substituir texto").tag("edit"); Text("Inserir imagem").tag("image"); Text("Desenhar forma").tag("shape") }.accessibilityLabel("Editar")
         }
         if ["text","watermark","redact","edit"].contains(operation) {
             if operation == "redact" { Picker("Remover",selection:$redactMode) { Text("Ocorrências de texto").tag("text"); Text("Área com texto e gráficos").tag("area") }.pickerStyle(.segmented) }
@@ -486,13 +486,13 @@ struct ToolConfigurationView: View {
                 Text("Insere uma assinatura visual. Não cria uma assinatura digital com certificado.").font(.caption).foregroundStyle(.secondary)
                 Button("Preparar solicitação por e-mail…") { if let url = inputs.first { NSSharingService(named:.composeEmail)?.perform(withItems:["Por favor, assine o documento PDF em anexo.",url]) } }.disabled(inputs.isEmpty)
             }
-            HStack { Text("Opacidade"); Slider(value:$opacity,in:0.05...1); Text("\(Int(opacity*100))%") }
+            HStack { Text("Opacidade"); Slider(value:$opacity,in:0.05...1).accessibilityLabel("Opacidade"); Text("\(Int(opacity*100))%") }
         }
         if operation == "shape" {
-            Picker("Forma",selection:$shape) { Text("Retângulo").tag("rectangle"); Text("Elipse").tag("ellipse"); Text("Linha").tag("line") }
+            Picker("Forma",selection:$shape) { Text("Retângulo").tag("rectangle"); Text("Elipse").tag("ellipse"); Text("Linha").tag("line") }.accessibilityLabel("Forma")
             HStack { ColorPicker("Contorno",selection:$color,supportsOpacity:false); ColorPicker("Preenchimento",selection:$fill,supportsOpacity:false) }
             numberField("Espessura do traço",value:$lineWidth)
-            HStack { Text("Opacidade"); Slider(value:$opacity,in:0.05...1) }
+            HStack { Text("Opacidade"); Slider(value:$opacity,in:0.05...1).accessibilityLabel("Opacidade") }
         }
         if operation == "rotate" { Picker("Rotação",selection:$degrees) { Text("90°").tag(90); Text("180°").tag(180); Text("270°").tag(270) }.pickerStyle(.segmented) }
         if operation == "compress" {
@@ -501,23 +501,23 @@ struct ToolConfigurationView: View {
             Text("Sem redução de imagens, a otimização preserva a qualidade. O tamanho final depende do conteúdo.").font(.caption).foregroundStyle(.secondary)
         }
         if ["jpg","png"].contains(operation) {
-            Picker("Exportar",selection:$imageExportMode) { Text("Páginas completas").tag("pages"); Text("Imagens incorporadas").tag("embedded") }
+            Picker("Exportar",selection:$imageExportMode) { Text("Páginas completas").tag("pages"); Text("Imagens incorporadas").tag("embedded") }.accessibilityLabel("Exportar")
             if imageExportMode == "pages" { Stepper("Resolução: \(dpi) DPI",value:$dpi,in:72...600,step:12) }
             if operation == "png" && imageExportMode == "pages" { Toggle("Fundo transparente",isOn:$transparentPNG) }
         }
         if operation == "split" { TextField("Grupos opcionais separados por ponto e vírgula: 1-3;4,6",text:$splitGroups).textFieldStyle(.roundedBorder); Text("Sem grupos, cada página selecionada gera um arquivo.").font(.caption).foregroundStyle(.secondary) }
         if operation == "images" {
-            Picker("Página",selection:$pageSize) { Text("Tamanho da imagem").tag("original"); Text("A4").tag("a4"); Text("Carta").tag("letter") }
+            Picker("Página",selection:$pageSize) { Text("Tamanho da imagem").tag("original"); Text("A4").tag("a4"); Text("Carta").tag("letter") }.accessibilityLabel("Página")
             if pageSize != "original" {
-                Picker("Orientação",selection:$orientation) { Text("Retrato").tag("portrait"); Text("Paisagem").tag("landscape") }
+                Picker("Orientação",selection:$orientation) { Text("Retrato").tag("portrait"); Text("Paisagem").tag("landscape") }.accessibilityLabel("Orientação")
                 numberField("Margem",value:$margin)
             } else { Text("Para definir margens e orientação, escolha um tamanho de papel.").font(.caption).foregroundStyle(.secondary) }
         }
         if tool.id == "excel-pdf" {
             Toggle("Ajustar colunas à largura da página",isOn:$fitWidth)
-            Picker("Orientação",selection:$orientation) { Text("Retrato").tag("portrait"); Text("Paisagem").tag("landscape") }
+            Picker("Orientação",selection:$orientation) { Text("Retrato").tag("portrait"); Text("Paisagem").tag("landscape") }.accessibilityLabel("Orientação")
         }
-        if operation == "powerpoint" { Picker("Conteúdo",selection:$presentationMode) { Text("Texto e imagens editáveis").tag("editable"); Text("Página como imagem").tag("image") }; Text("A conversão editável exige revisão da diagramação.").font(.caption).foregroundStyle(.secondary) }
+        if operation == "powerpoint" { Picker("Conteúdo",selection:$presentationMode) { Text("Texto e imagens editáveis").tag("editable"); Text("Página como imagem").tag("image") }.accessibilityLabel("Conteúdo"); Text("A conversão editável exige revisão da diagramação.").font(.caption).foregroundStyle(.secondary) }
         if operation == "crop" {
             Picker("Recortar por",selection:$cropMode) { Text("Margens iguais").tag("margin"); Text("Área específica").tag("area") }.pickerStyle(.segmented)
             if cropMode == "margin" { numberField("Margem a recortar (pontos)",value:$margin) }
@@ -534,11 +534,11 @@ struct ToolConfigurationView: View {
                     Text("PDF/A-1b").tag("1b")
                     Text("PDF/A-2b").tag("2b")
                     Text("PDF/A-3b").tag("3b")
-                }
+                }.accessibilityLabel("Perfil de arquivamento")
                 Text("O veraPDF verifica o arquivo antes de salvar a cópia. Se a verificação falhar, o original continua intacto.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Picker("Idiomas",selection:$language) { Text("Português + inglês").tag("por+eng"); Text("Português").tag("por"); Text("Inglês").tag("eng"); Text("Espanhol").tag("spa"); Text("Francês").tag("fra"); Text("Alemão").tag("deu") }
+            Picker("Idiomas",selection:$language) { Text("Português + inglês").tag("por+eng"); Text("Português").tag("por"); Text("Inglês").tag("eng"); Text("Espanhol").tag("spa"); Text("Francês").tag("fra"); Text("Alemão").tag("deu") }.accessibilityLabel("Idiomas")
             Text("Requer os componentes de OCR e os idiomas instalados. OCR nativo Apple também está disponível em Digitalizar.").font(.caption).foregroundStyle(.secondary)
         }
         if tool.id == "compare" { Picker("Comparação",selection:$compareMode) { Text("Visual (HTML)").tag("visual"); Text("Diferenças de texto").tag("text") }.pickerStyle(.segmented); Text("Selecione exatamente dois documentos.").font(.caption) }
@@ -547,7 +547,7 @@ struct ToolConfigurationView: View {
             Picker("Reconhecimento de tabelas", selection: $tableDetection) {
                 Text("Grades com linhas").tag("ruled")
                 Text("Incluir colunas alinhadas sem bordas").tag("aligned")
-            }
+            }.accessibilityLabel("Reconhecimento de tabelas")
             Text("O reconhecimento por alinhamento exige evidências de linhas, colunas e dados. Revise o resultado; textos ambíguos são preservados como prosa.").font(.caption).foregroundStyle(.secondary)
         }
         if isFormsTool { formsSection }
@@ -572,18 +572,18 @@ struct ToolConfigurationView: View {
                 Text("Automática").tag("auto")
                 Text("Texto e formas existentes").tag("vector")
                 Text("Reconhecer a imagem com OCR").tag("ocr")
-            }
+            }.accessibilityLabel("Origem do conteúdo")
             if structureSource != "vector" {
                 Picker("Idioma do reconhecimento",selection:$language) {
                     Text("Português + inglês").tag("por+eng"); Text("Português").tag("por"); Text("Inglês").tag("eng")
                     Text("Espanhol").tag("spa"); Text("Francês").tag("fra"); Text("Alemão").tag("deu")
-                }
+                }.accessibilityLabel("Idioma do reconhecimento")
                 Stepper("Resolução do OCR: \(structureDPI) DPI",value:$structureDPI,in:120...400,step:10)
                 Toggle("Compensar pequena inclinação quando houver evidência", isOn: $structureDeskew)
                 Text("A compensação ajuda na leitura de grades inclinadas e preserva a imagem original. Páginas sem evidência suficiente permanecem na orientação original.").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Text("Sinalizar confiança abaixo de")
-                    Slider(value:$structureMinimumConfidence,in:0...100,step:1)
+                    Slider(value:$structureMinimumConfidence,in:0...100,step:1).accessibilityLabel("Confiança mínima do OCR")
                     Text("\(Int(structureMinimumConfidence))%").monospacedDigit().frame(width:45,alignment:.trailing)
                 }
                 Text("O indicador ajuda a priorizar a revisão; não representa uma taxa de acerto. O texto reconhecido é mantido mesmo abaixo do limite.").font(.caption).foregroundStyle(.secondary)
@@ -621,27 +621,27 @@ struct ToolConfigurationView: View {
     }
     var documentLayoutSection: some View {
         VStack(alignment:.leading,spacing:12) {
-            Picker("Papel",selection:$pageSize) { Text("A4").tag("a4"); Text("Carta").tag("letter") }
-            Picker("Orientação",selection:$orientation) { Text("Retrato").tag("portrait"); Text("Paisagem").tag("landscape") }
+            Picker("Papel",selection:$pageSize) { Text("A4").tag("a4"); Text("Carta").tag("letter") }.accessibilityLabel("Papel")
+            Picker("Orientação",selection:$orientation) { Text("Retrato").tag("portrait"); Text("Paisagem").tag("landscape") }.accessibilityLabel("Orientação")
             numberField("Tamanho da fonte",value:$fontSize)
             numberField("Margem",value:$margin)
             if operation == "txt" {
-                Picker("Codificação",selection:$encoding) { Text("UTF-8").tag("utf-8-sig"); Text("UTF-16").tag("utf-16"); Text("Windows-1252").tag("cp1252"); Text("ISO-8859-1").tag("latin-1") }
+                Picker("Codificação",selection:$encoding) { Text("UTF-8").tag("utf-8-sig"); Text("UTF-16").tag("utf-16"); Text("Windows-1252").tag("cp1252"); Text("ISO-8859-1").tag("latin-1") }.accessibilityLabel("Codificação")
             }
             Text("O conteúdo é reorganizado para o tamanho de página escolhido.").font(.caption).foregroundStyle(.secondary)
         }
     }
     var csvOptionsSection: some View {
         VStack(alignment:.leading,spacing:12) {
-            Picker("Separador",selection:$csvDelimiter) { Text("Automático").tag(""); Text("Vírgula").tag(","); Text("Ponto e vírgula").tag(";"); Text("Tabulação").tag("\t"); Text("Barra vertical").tag("|") }
-            Picker("Codificação",selection:$encoding) { Text("UTF-8").tag("utf-8-sig"); Text("Windows-1252").tag("cp1252"); Text("ISO-8859-1").tag("latin-1") }
+            Picker("Separador",selection:$csvDelimiter) { Text("Automático").tag(""); Text("Vírgula").tag(","); Text("Ponto e vírgula").tag(";"); Text("Tabulação").tag("\t"); Text("Barra vertical").tag("|") }.accessibilityLabel("Separador")
+            Picker("Codificação",selection:$encoding) { Text("UTF-8").tag("utf-8-sig"); Text("Windows-1252").tag("cp1252"); Text("ISO-8859-1").tag("latin-1") }.accessibilityLabel("Codificação")
             Toggle("Ajustar colunas à largura da página",isOn:$fitWidth)
-            Picker("Orientação",selection:$orientation) { Text("Retrato").tag("portrait"); Text("Paisagem").tag("landscape") }
+            Picker("Orientação",selection:$orientation) { Text("Retrato").tag("portrait"); Text("Paisagem").tag("landscape") }.accessibilityLabel("Orientação")
         }
     }
     var typographySection: some View {
         VStack(alignment:.leading,spacing:12) {
-            Picker("Fonte",selection:$fontName) { Text("Helvetica").tag("helv"); Text("Helvetica negrito").tag("hebo"); Text("Helvetica itálico").tag("heit"); Text("Times").tag("tiro"); Text("Courier").tag("cour") }
+            Picker("Fonte",selection:$fontName) { Text("Helvetica").tag("helv"); Text("Helvetica negrito").tag("hebo"); Text("Helvetica itálico").tag("heit"); Text("Times").tag("tiro"); Text("Courier").tag("cour") }.accessibilityLabel("Fonte")
             HStack { numberField("Tamanho da fonte",value:$fontSize); ColorPicker("Cor",selection:$color,supportsOpacity:false) }
             if operation != "edit" {
                 HStack {
@@ -653,10 +653,10 @@ struct ToolConfigurationView: View {
                     Picker("Posição",selection:$position) {
                         Text("Superior esquerda").tag("top-left"); Text("Superior central").tag("top-center"); Text("Superior direita").tag("top-right")
                         Text("Centro").tag("center"); Text("Inferior esquerda").tag("bottom-left"); Text("Inferior central").tag("bottom-center"); Text("Inferior direita").tag("bottom-right")
-                    }
+                    }.accessibilityLabel("Posição")
                     numberField("Margem",value:$margin)
                 }
-                HStack { Text("Opacidade"); Slider(value:$opacity,in:0.05...1); Text("\(Int(opacity*100))%") }
+                HStack { Text("Opacidade"); Slider(value:$opacity,in:0.05...1).accessibilityLabel("Opacidade"); Text("\(Int(opacity*100))%") }
             }
         }
     }
@@ -708,7 +708,7 @@ struct ToolConfigurationView: View {
                             Picker(field.name,selection:$field.selectionBytes) {
                                 if field.allowsEmpty || field.value.isEmpty { Text("Sem seleção").tag(Data()) }
                                 ForEach(field.choices) { Text($0.label).tag($0.id) }
-                            }
+                            }.accessibilityLabel(field.name)
                         }
                         else { TextField(field.name,text:$field.value).textFieldStyle(.roundedBorder) }
                         if field.readOnly { Text("Somente leitura").font(.caption).foregroundStyle(.secondary) }

@@ -115,13 +115,15 @@ struct DocumentPropertiesView: View {
             Picker("Tamanho do papel", selection: $paper) {
                 Text("A3").tag("a3"); Text("A4").tag("a4"); Text("A5").tag("a5")
                 Text("Carta").tag("letter"); Text("Legal").tag("legal")
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented).accessibilityLabel("Tamanho do papel")
             Picker("Orientação", selection: $landscape) {
                 Text("Retrato").tag(false); Text("Paisagem").tag(true)
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented).accessibilityLabel("Orientação")
             HStack {
                 TextField("Páginas", value: $count, format: .number).textFieldStyle(.roundedBorder).frame(maxWidth: 200)
+                    .accessibilityLabel("Quantidade de páginas")
                 Stepper("Número de páginas", value: $count, in: 1...500).labelsHidden()
+                    .accessibilityLabel("Ajustar número de páginas")
                 Text("De 1 a 500").foregroundStyle(.secondary)
             }
             Text("Depois de criar, abra a cópia para desenhar, inserir texto ou organizar as páginas.")
@@ -144,6 +146,7 @@ struct DocumentPropertiesView: View {
             }
             HStack {
                 SecureField("Senha, se necessária", text: $password).textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Senha do PDF, se necessária")
                     .onChange(of: password) { _, _ in clear() }
                 Button("Analisar") { inspect() }.disabled(source == nil).accessibilityIdentifier("pdf.properties.inspect")
             }
@@ -190,7 +193,7 @@ struct DocumentPropertiesView: View {
                     HStack {
                         Picker("Resolução", selection: $dpi) {
                             ForEach([120,180,240,300], id: \.self) { n in Text("\(n) dpi").tag(n) }
-                        }.frame(maxWidth: 210)
+                        }.accessibilityLabel("Resolução").frame(maxWidth: 210)
                         Spacer()
                         Button("Gerar cópia visual…") { confirmVisual = true }
                             .accessibilityIdentifier("pdf.properties.visual")

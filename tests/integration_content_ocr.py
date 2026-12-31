@@ -47,6 +47,31 @@ class OCRReviewIntegrationTests(unittest.TestCase):
             self.assertTrue(fitz.Rect(0,0,500,650).contains(fitz.Rect(word['rect'])))
         self.assertTrue(fitz.Rect(40,110,220,150).contains(fitz.Rect(words['Apples']['rect'])))
 
+    def test_portuguese_review_recovers_accents_on_an_image_only_page(self):
+        # Exercise the same recognition options used for the Portuguese Mac preview.
+        source=self.output('-scan.pdf'); report=self.output('.json')
+        with fitz.open() as document, fitz.open() as scan:
+            page=document.new_page(width=610,height=320)
+            page.insert_text((32,85),'Uma referência para comparar.',fontsize=24)
+            page.insert_text((32,128),'Encontre informações no documento.',fontsize=24)
+            page.insert_text((32,171),'Leitura, organização e conversão.',fontsize=24)
+            raster=page.get_pixmap(dpi=200,alpha=False)
+            target=scan.new_page(width=610,height=320)
+            target.insert_image(target.rect,pixmap=raster)
+            self.assertFalse(target.get_text().strip())
+            scan.save(source,deflate=True)
+        original=source.read_bytes()
+        run('ocr-review',[source],report,{'language':'por','ocr_psm':3,'ocr_dpi':200,'min_confidence':0})
+        analysis=json.loads(report.read_text())
+        self.assertEqual(analysis['backend'],'tesseract')
+        self.assertEqual(analysis['language'],'por')
+        self.assertEqual(analysis['settings']['language'],'por')
+        self.assertEqual(analysis['source_sha256'],hashlib.sha256(original).hexdigest())
+        words={item['text'].lower().strip('.,') for item in analysis['words']}
+        expected={'referência','informações','organização','conversão'}
+        self.assertGreaterEqual(len(expected & words),2,words)
+        self.assertEqual(source.read_bytes(),original)
+
     def test_corrected_layer_searches_without_changing_original_pixels(self):
         word=next(word for word in self.review['words'] if word['text']=='Apples')
         output=self.apply(corrections=[dict(id=word['id'],text='Pears')])

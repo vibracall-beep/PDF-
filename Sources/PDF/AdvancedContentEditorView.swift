@@ -144,7 +144,7 @@ private struct AdvancedContentEditorWorkspace: View {
             if let content = controller.content, let document = controller.preview {
                 VStack(alignment:.leading,spacing:8) {
                     HStack {
-                        Picker("Página", selection: pageBinding) { ForEach(content.pages) { Text("\($0.page)").tag($0.page) } }.frame(width: 160)
+                        Picker("Página", selection: pageBinding) { ForEach(content.pages) { Text("\($0.page)").tag($0.page) } }.accessibilityLabel("Página").frame(width: 160)
                         Text("\(PortugueseCount.label(edits.count, "alteração preparada", "alterações preparadas"))").foregroundStyle(.secondary)
                         if !buffer.drafts.isEmpty { Text("\(PortugueseCount.label(buffer.drafts.count,"rascunho não preparado","rascunhos não preparados"))").foregroundStyle(.orange) }
                         Spacer()
@@ -216,7 +216,7 @@ private struct AdvancedContentEditorWorkspace: View {
                     if item.supportedActions.contains("replace") { Text(item.isText ? "Substituir texto" : item.kind == "vector" ? "Alterar estilo da forma" : "Substituir imagem").tag("replace") }
                     if item.supportedActions.contains("move") { Text("Mover / redimensionar").tag("move") }
                     if item.supportedActions.contains("delete") { Text("Excluir objeto").tag("delete") }
-                }
+                }.accessibilityLabel("Operação")
                 if item.kind == "image", !item.supportedActions.contains("move") {
                     Text(item.supportedActions == ["replace"] ? "A estrutura acessível exige manter o objeto nesta posição. Substitua a imagem na mesma área e revise seu texto alternativo." : "Esta imagem usa recorte, composição ou estado gráfico da página. A substituição preserva sua área; mover poderia alterar o resultado.").font(.caption).foregroundStyle(.secondary)
                 }
@@ -230,7 +230,7 @@ private struct AdvancedContentEditorWorkspace: View {
                         }
                         Picker("Alinhamento", selection: draft.alignment) {
                             Text("Esquerda").tag("left"); Text("Centro").tag("center"); Text("Direita").tag("right"); Text("Justificado").tag("justify")
-                        }
+                        }.accessibilityLabel("Alinhamento")
                         LabeledContent("Espaçamento adicional (pt)") {
                             TextField("Entre caracteres", value: draft.characterSpacing, format: .number).frame(width: 100)
                                 .accessibilityLabel("Espaçamento adicional entre caracteres em pontos, de menos 5 a 20")

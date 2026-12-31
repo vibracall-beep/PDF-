@@ -293,7 +293,7 @@ struct AutomationView:View {
                 GroupBox("Nova pasta monitorada") {
                     VStack(alignment:.leading,spacing:12) {
                         TextField("Nome da regra",text:$name).textFieldStyle(.roundedBorder)
-                        Picker("Fluxo salvo",selection:$workflowID) { Text("Escolha um fluxo").tag(UUID?.none); ForEach(workflows) { Text($0.name).tag(Optional($0.id)) } }
+                        Picker("Fluxo salvo",selection:$workflowID) { Text("Escolha um fluxo").tag(UUID?.none); ForEach(workflows) { Text($0.name).tag(Optional($0.id)) } }.accessibilityLabel("Fluxo salvo")
                         HStack { Button("Atualizar fluxos") { loadWorkflows() }; Text("O fluxo é copiado para a regra. Edições futuras no original não alteram uma automação já configurada.").font(.caption).foregroundStyle(.secondary) }
                         folderRow("Entrada",url:input) { input = chooseFolder() }
                         folderRow("Saída",url:output) { output = chooseFolder() }

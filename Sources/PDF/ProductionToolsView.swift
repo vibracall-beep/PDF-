@@ -59,7 +59,7 @@ struct ProductionToolsView: View {
                 Text("Prepare cópias para gráfica, revisão jurídica e medições técnicas.").foregroundStyle(.secondary)
                 Picker("Ferramenta", selection: $mode) {
                     ForEach(ProductionMode.allCases) { Text($0.title).tag($0) }
-                }.disabled(model.busy).onChange(of: mode) { _, _ in generation = UUID(); report = ""; error = ""; if mode != .dossier { inputs = Array(inputs.prefix(1)) } }
+                }.accessibilityLabel("Ferramenta").disabled(model.busy).onChange(of: mode) { _, _ in generation = UUID(); report = ""; error = ""; if mode != .dossier { inputs = Array(inputs.prefix(1)) } }
                 GroupBox("Documentos de origem") {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
@@ -79,10 +79,10 @@ struct ProductionToolsView: View {
                                 }
                             }
                         }
-                        LabeledContent("Senha, se houver") { SecureField("Senha dos arquivos protegidos", text: $password).labelsHidden() }
+                        LabeledContent("Senha, se houver") { SecureField("Senha dos arquivos protegidos", text: $password).labelsHidden().accessibilityLabel("Senha, se houver") }
                         if mode == .dossier { Text("Nesta tela, os PDFs protegidos precisam usar a mesma senha. O conjunto preserva a interseção das permissões e inclui índice com links e marcadores.").font(.caption).foregroundStyle(.secondary) }
                         else if !mode.report && mode != .pdfx && mode != .conversion {
-                            LabeledContent("Páginas") { TextField("Todas ou, por exemplo, 1,3-5", text: $pages).labelsHidden() }
+                            LabeledContent("Páginas") { TextField("Todas ou, por exemplo, 1,3-5", text: $pages).labelsHidden().accessibilityLabel("Páginas") }
                         }
                     }.padding(10)
                 }
@@ -112,13 +112,13 @@ struct ProductionToolsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 switch mode {
                 case .preflight:
-                    LabeledContent("Resolução mínima de imagens, em DPI") { TextField("Resolução mínima de imagens, em DPI", value: $minimumDPI, format: .number).labelsHidden() }
+                    LabeledContent("Resolução mínima de imagens, em DPI") { TextField("Resolução mínima de imagens, em DPI", value: $minimumDPI, format: .number).labelsHidden().accessibilityLabel("Resolução mínima de imagens, em DPI") }
                     Toggle("Medir cobertura CMYK renderizada", isOn: $renderInks)
                         .accessibilityIdentifier("pdf.production.renderInks")
                     if renderInks {
                         Picker("Resolução da medição de tintas", selection: $inkDPI) {
                             Text("72 DPI").tag(72); Text("100 DPI").tag(100); Text("150 DPI").tag(150)
-                        }
+                        }.accessibilityLabel("Resolução da medição de tintas")
                         HStack {
                             Button(profile?.lastPathComponent ?? "Escolher perfil ICC CMYK da gráfica (opcional)…") { chooseProfile() }
                             if profile != nil { Button("Usar perfil padrão") { profile = nil } }
@@ -127,16 +127,16 @@ struct ProductionToolsView: View {
                     }
                     Text("Inspeciona fontes, resolução, caixas, perfis ICC, tintas especiais, sobreimpressão e transparência nos recursos declarados. A análise de PDF/X-3 e PDF/E-1 mostra a declaração, a versão e os recursos verificados. A conformidade integral exige validação específica.").font(.callout)
                 case .prepare:
-                    LabeledContent("Margem de corte em pontos") { TextField("Margem de corte em pontos", value: $inset, format: .number).labelsHidden() }
-                    LabeledContent("Sangria em pontos") { TextField("Sangria em pontos", value: $bleed, format: .number).labelsHidden() }
+                    LabeledContent("Margem de corte em pontos") { TextField("Margem de corte em pontos", value: $inset, format: .number).labelsHidden().accessibilityLabel("Margem de corte em pontos") }
+                    LabeledContent("Sangria em pontos") { TextField("Sangria em pontos", value: $bleed, format: .number).labelsHidden().accessibilityLabel("Sangria em pontos") }
                     Text("Define corte, sangria e marcas dentro da folha existente. O conteúdo não é reposicionado; confira se textos e imagens respeitam a área final. 72 pontos equivalem a uma polegada.").font(.callout)
                 case .pdfx:
                     Button(profile?.lastPathComponent ?? "Escolher perfil ICC CMYK da gráfica…") { chooseProfile() }
-                    LabeledContent("Condição de impressão (ASCII)") { TextField("Condição de impressão (ASCII)", text: $condition).labelsHidden() }
+                    LabeledContent("Condição de impressão (ASCII)") { TextField("Condição de impressão (ASCII)", text: $condition).labelsHidden().accessibilityLabel("Condição de impressão (ASCII)") }
                     Text("Gera uma cópia candidata a PDF/X-3:2002 com Ghostscript e verifica o perfil incorporado, fontes e estrutura com um parser independente. Cores e transparências podem ser convertidas. Confirme o resultado com a gráfica; as verificações enumeradas não substituem uma certificação ISO completa.").font(.callout)
                 case .bates:
-                    LabeledContent("Prefixo") { TextField("Prefixo", text: $prefix).labelsHidden() }
-                    LabeledContent("Número inicial") { TextField("Número inicial", value: $start, format: .number).labelsHidden() }
+                    LabeledContent("Prefixo") { TextField("Prefixo", text: $prefix).labelsHidden().accessibilityLabel("Prefixo") }
+                    LabeledContent("Número inicial") { TextField("Número inicial", value: $start, format: .number).labelsHidden().accessibilityLabel("Número inicial") }
                     Stepper("Dígitos: \(digits)", value: $digits, in: 1...16)
                     Text("Identificadores consecutivos no rodapé direito das páginas selecionadas.").font(.caption)
                 case .dossier:
@@ -144,18 +144,18 @@ struct ProductionToolsView: View {
                 case .conversion:
                     Text("Escolha primeiro o PDF original e depois o arquivo DOCX, XLSX, PPTX, ODT ou RTF convertido. O resultado inclui comparação visual HTML, PDF reexportado e relatório de texto, imagens, páginas e objetos editáveis. Diferenças são indicadores para revisão, sem promessa de equivalência perfeita.")
                 case .stamp:
-                    LabeledContent("Texto do carimbo") { TextField("Texto do carimbo", text: $stamp).labelsHidden() }
+                    LabeledContent("Texto do carimbo") { TextField("Texto do carimbo", text: $stamp).labelsHidden().accessibilityLabel("Texto do carimbo") }
                     Text("O carimbo será inserido na região superior esquerda. Use o editor para posicionamentos e estilos adicionais.").font(.caption)
                 case .measure:
-                    LabeledContent("Página") { TextField("Página", value: $page, format: .number).labelsHidden() }
-                    LabeledContent("Escala: 1 para…") { TextField("Escala: 1 para…", value: $scale, format: .number).labelsHidden() }
-                    Picker("Unidade", selection: $unit) { Text("Milímetros").tag("mm"); Text("Centímetros").tag("cm"); Text("Metros").tag("m") }
+                    LabeledContent("Página") { TextField("Página", value: $page, format: .number).labelsHidden().accessibilityLabel("Página") }
+                    LabeledContent("Escala: 1 para…") { TextField("Escala: 1 para…", value: $scale, format: .number).labelsHidden().accessibilityLabel("Escala de medição, um para") }
+                    Picker("Unidade", selection: $unit) { Text("Milímetros").tag("mm"); Text("Centímetros").tag("cm"); Text("Metros").tag("m") }.accessibilityLabel("Unidade")
                     Toggle("Fechar polígono e calcular área", isOn: $closed)
                     Text("Coordenadas em pontos, a partir do canto superior esquerdo da página sem rotação. Confira a escala usando uma distância conhecida.").font(.caption)
                     ForEach($points) { $point in
                         HStack {
-                            LabeledContent("X") { TextField("X", value: $point.x, format: .number).labelsHidden() }
-                            LabeledContent("Y") { TextField("Y", value: $point.y, format: .number).labelsHidden() }
+                            LabeledContent("X") { TextField("X", value: $point.x, format: .number).labelsHidden().accessibilityLabel("Coordenada horizontal, X") }
+                            LabeledContent("Y") { TextField("Y", value: $point.y, format: .number).labelsHidden().accessibilityLabel("Coordenada vertical, Y") }
                             Button("Remover") { points.removeAll { $0.id == point.id } }.disabled(points.count <= 2)
                         }
                     }

@@ -107,7 +107,7 @@ private struct OCRReviewWorkspace: View {
                 .font(.callout).foregroundStyle(.secondary)
             if let review = session.review, let document = controller.preview {
                 ContentReviewActions {
-                    Picker("Página", selection: pageBinding) { ForEach(review.pages) { Text("\($0.page)").tag($0.page) } }.frame(width: 150)
+                    Picker("Página", selection: pageBinding) { ForEach(review.pages) { Text("\($0.page)").tag($0.page) } }.accessibilityLabel("Página").frame(width: 150)
                     Toggle("Mostrar apenas baixa confiança", isOn: filterBinding)
                     if lowConfidenceOnly {
                         HStack {

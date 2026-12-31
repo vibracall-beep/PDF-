@@ -399,9 +399,9 @@ struct LocalIntelligenceView: View {
     private var quizControls: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Picker("Quantidade", selection: $quizCount) { Text("3").tag(3); Text("5").tag(5); Text("10").tag(10) }.frame(width: 150)
-                Picker("Formato", selection: $quizStyle) { Text("Múltipla escolha").tag("Múltipla escolha"); Text("Abertas").tag("Abertas") }
-                Picker("Nível", selection: $quizDifficulty) { Text("Básico").tag("Básico"); Text("Intermediário").tag("Intermediário"); Text("Avançado").tag("Avançado") }
+                Picker("Quantidade", selection: $quizCount) { Text("3").tag(3); Text("5").tag(5); Text("10").tag(10) }.accessibilityLabel("Quantidade").frame(width: 150)
+                Picker("Formato", selection: $quizStyle) { Text("Múltipla escolha").tag("Múltipla escolha"); Text("Abertas").tag("Abertas") }.accessibilityLabel("Formato")
+                Picker("Nível", selection: $quizDifficulty) { Text("Básico").tag("Básico"); Text("Intermediário").tag("Intermediário"); Text("Avançado").tag("Avançado") }.accessibilityLabel("Nível")
             }
             HStack {
                 TextField("Tema ou palavras-chave (opcional)", text: $quizTopic).textFieldStyle(.roundedBorder)

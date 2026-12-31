@@ -428,6 +428,8 @@ enum MacPreview {
         case .production(let mode): ProductionToolsView(initialMode: mode)
         case .advanced(let mode):
             switch mode {
+            case "blank": DocumentPropertiesView(panel: .blank)
+            case "properties": DocumentPropertiesView(panel: .properties)
             case "content": AdvancedContentEditorView(controller: contentController)
             case "ocr": OCRReviewView(controller: ocrController)
             case "library": DocumentLibraryView(directory: scratchDirectory?.appendingPathComponent("Library", isDirectory: true))
@@ -477,7 +479,8 @@ enum MacPreview {
         route = destination
     }
 
-    private func capture(_ name:String? = nil,auditRequired:[String]? = nil) async throws {
+    private func capture(_ name:String? = nil, auditRequired:[String]? = nil,
+                         publicPickerLabels:[String:String] = [:], documentPanel:URL? = nil) async throws {
         guard let window,let destination else { throw MacPreview.failure(8, "A janela da prévia foi encerrada.") }
         let stage = name ?? "home"
         CIDiagnostics.record("Capture starting: " + stage,title:"PDF preview")
@@ -493,7 +496,7 @@ enum MacPreview {
         window.contentView?.layoutSubtreeIfNeeded(); window.displayIfNeeded(); CATransaction.flush()
         MacPreview.trace("\(stage): active=\(NSApplication.shared.isActive); key=\(window.isKeyWindow); main=\(window.isMainWindow); activationPolicy=\(NSApplication.shared.activationPolicy().rawValue)")
         MacPreview.trace("\(stage): window frame \(window.frame); content layout \(window.contentLayoutRect); host \(String(describing:window.contentView?.bounds))")
-        let path = name.map { destination.deletingPathExtension().appendingPathExtension($0 + ".png") } ?? destination
+        let path = documentPanel ?? (name.map { destination.deletingPathExtension().appendingPathExtension($0 + ".png") } ?? destination)
         let toolbarBefore:ToolbarRenderingAudit.Snapshot?
         if case .workspace = route {
             toolbarBefore = ToolbarRenderingAudit.observe(window:window,selection:preferences.state.colorScheme)
@@ -518,14 +521,37 @@ enum MacPreview {
             appearanceFrames.append(try ToolbarRenderingAudit.frame(window:window,path:path,phase:name ?? "light-initial",
                 selection:preferences.state.colorScheme,report:toolbarReport))
         }
-        if let auditRequired {
+        if auditRequired != nil || !publicPickerLabels.isEmpty {
             let reportURL = path.deletingPathExtension().appendingPathExtension("accessibility.json")
             MacPreview.trace("\(stage): accessibility traversal begin")
             CIDiagnostics.record("Accessibility starting: " + stage,title:"PDF preview")
-            let report = try await AccessibilityAudit.write(window:window,to:reportURL,requiredIdentifiers:auditRequired)
+            let required = (auditRequired ?? []) + publicPickerLabels.keys.sorted()
+            let report = try await AccessibilityAudit.write(window:window,to:reportURL,requiredIdentifiers:required)
             MacPreview.trace("\(stage): accessibility JSON written (\(report.nodes.count) nodes)")
             if let client = report.client { MacPreview.trace("\(stage): public own-process AX status=\(client.status); trusted=\(client.processTrusted); code=\(String(describing:client.errorCode)); windows=\(client.ownWindowCount); matches=\(client.matchingWindowCount)") }
             print("PDF own-window accessibility audit: \(reportURL.lastPathComponent); nodes=\(report.nodes.count); missingRequired=\(report.missingRequiredIdentifiers.count); findings=\(report.findings.count)")
+            if documentPanel != nil {
+                guard report.passedRequiredIdentifiers, report.client?.status == "own-window-read",
+                      required.allSatisfy({ identifier in
+                          report.nodes.contains {
+                              $0.origin == "public-ax-client-own-process" && $0.identifier == identifier &&
+                              $0.role == "AXButton" && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          }
+                      }) else {
+                    throw MacPreview.failure(27, "O botão principal do painel de documentos não tem identificação acessível.")
+                }
+            }
+            // A provider or adjacent static label is not enough. A client must be
+            // able to identify the picker itself, independently of its selection.
+            for (identifier, label) in publicPickerLabels {
+                let matches = report.nodes.filter {
+                    $0.origin == "public-ax-client-own-process" && $0.identifier == identifier && $0.role == "AXPopUpButton"
+                }
+                guard report.client?.status == "own-window-read", !report.traversalLimited,
+                      matches.count == 1, matches.first?.name == label else {
+                    throw MacPreview.failure(27, "O cliente de acessibilidade não identificou o seletor \(identifier) como “\(label)”.")
+                }
+            }
         }
         CIDiagnostics.record("Capture completed: " + stage,title:"PDF preview")
     }
@@ -757,11 +783,18 @@ enum MacPreview {
         guard let bytes = scanned.dataRepresentation() else { throw MacPreview.failure(26, "A amostra raster está vazia.") }
         try NativeOutput.write(bytes, to: scanURL)
         model.open(url: scanURL); await model.waitForPendingOpen()
-        ocrController.load(model: model, ocr: true, language: "eng", segmentation: 3)
+        ocrController.load(model: model, ocr: true, language: "por", segmentation: 3)
         try await waitForReview(ocrController)
-        guard ocrController.review?.words.isEmpty == false else { throw MacPreview.failure(27, "O OCR não recuperou palavras reais da amostra.") }
+        guard let review = ocrController.review, !review.words.isEmpty else { throw MacPreview.failure(27, "O OCR não recuperou palavras reais da amostra.") }
+        // Allow recognition variation while checking that the Portuguese scan
+        // actually recovered accented words, independently of the language setting.
+        let accented: Set<String> = ["referência", "informações", "reúne", "organização", "conversão", "inteligência", "realçar", "sumário", "cópia"]
+        let recognized = Set(review.words.map { $0.text.lowercased().trimmingCharacters(in: .punctuationCharacters) })
+        guard accented.intersection(recognized).count >= 2 else {
+            throw MacPreview.failure(27, "O OCR não recuperou ao menos duas palavras acentuadas da amostra em português.")
+        }
         guard let destination, let reportURL = ocrController.ocrReviewURL,
-              ocrController.review?.recognitionConfiguration == OCRRecognitionConfiguration(language: "eng", segmentation: 3),
+              review.recognitionConfiguration == OCRRecognitionConfiguration(language: "por", segmentation: 3),
               try Data(contentsOf: scanURL) == bytes else {
             throw MacPreview.failure(27, "As opções OCR ou a amostra original não foram preservadas na prévia.")
         }
@@ -772,13 +805,29 @@ enum MacPreview {
 
         let library = DocumentLibraryStore(directory: scratchDirectory.appendingPathComponent("Library", isDirectory: true))
         _ = try await library.importFiles(fixtureInputs, collection: "Documentos de demonstração", tags: ["Revisão"])
-        present(.advanced("library")); try await capture("biblioteca", auditRequired: ["pdf.library"])
+        present(.advanced("library"))
+        try await capture("biblioteca", auditRequired: ["pdf.library"], publicPickerLabels: [
+            "pdf.library.filter.mode": "Filtro inteligente",
+            "pdf.library.filter.collection": "Coleção",
+            "pdf.library.filter.tag": "Etiqueta",
+        ])
         try await presentAccessibilityFixture(source: documents.reference, directory: scratchDirectory)
         try await capture("corrigir-acessibilidade", auditRequired: ["pdf.accessibility.tag.title", "pdf.accessibility.tag.alt",
             "pdf.accessibility.tag.actual-text", "pdf.accessibility.tag.language", "pdf.accessibility.tag.scope",
             "pdf.accessibility.table.row-span", "pdf.accessibility.table.column-span", "pdf.accessibility.table.replace-headers"])
         present(.advanced("signatures")); try await capture("solicitar-assinaturas")
         present(.advanced("automation")); try await capture("automacao")
+        // Keep the earlier cross-platform evidence inventory unchanged. These
+        // panels are exercised on every run, including the installed binary.
+        let keepPanels = ProcessInfo.processInfo.environment["PDF_CAPTURE_DOCUMENT_PANELS"] == "1"
+        let parent = keepPanels ? destination.deletingLastPathComponent() : scratchDirectory
+        let panels = parent.appendingPathComponent("DocumentPanels", isDirectory: true)
+        try FileManager.default.createDirectory(at: panels, withIntermediateDirectories: false)
+        for (name, identifier) in [("blank", "pdf.blank.create"), ("properties", "pdf.properties.inspect")] {
+            present(.advanced(name))
+            try await capture(name, auditRequired: [identifier],
+                              documentPanel: panels.appendingPathComponent(name + ".png"))
+        }
         for mode in [ProductionMode.preflight, .bates, .measure, .pdfx] {
             present(.production(mode)); try await capture("producao-" + mode.rawValue)
         }

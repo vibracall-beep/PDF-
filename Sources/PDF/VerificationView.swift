@@ -213,7 +213,7 @@ struct VerificationView: View {
                     Picker("Identidade", selection: $identityID) {
                         Text("Escolha seu certificado").tag("")
                         ForEach(identities) { identity in Text(identity.title).tag(identity.id) }
-                    }
+                    }.accessibilityLabel("Identidade")
                     if !identityID.isEmpty {
                         Text("SHA-256 " + identityID).font(.caption.monospaced()).textSelection(.enabled)
                     }
@@ -250,7 +250,7 @@ struct VerificationView: View {
                 Text("B-T · carimbo do tempo").tag("B-T")
                 Text("B-LT · evidências de validação").tag("B-LT")
                 Text("B-LTA · preservação com carimbo documental").tag("B-LTA")
-            }
+            }.accessibilityLabel("Perfil PAdES")
             if signatureProfile != "B-B" {
                 LabeledContent("URL do carimbo do tempo (TSA)") {
                     TextField("https://servidor-da-sua-tsa", text: $timestampURL).textFieldStyle(.roundedBorder)
@@ -309,14 +309,14 @@ struct VerificationView: View {
             if mode == "pdfa" {
                 Picker("Perfil PDF/A", selection: $archiveProfile) {
                     ForEach(["1a", "1b", "2a", "2b", "2u", "3a", "3b", "3u", "4", "4f", "4e"], id: \.self) { Text("PDF/A-\($0)").tag($0) }
-                }
+                }.accessibilityLabel("Perfil PDF/A")
                 Text("A ferramenta PDF para PDF/A cria uma cópia para arquivamento. Esta validação examina todas as regras do perfil escolhido e relata as falhas encontradas.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 Picker("Perfil PDF/UA", selection: $accessibilityProfile) {
                     Text("PDF/UA-1").tag("ua1")
                     Text("PDF/UA-2").tag("ua2")
-                }
+                }.accessibilityLabel("Perfil PDF/UA")
                 Text("Verifica estrutura de tags, idioma, fontes e outras regras automáticas. Tags não são criadas automaticamente. Metadados ou a marca Marked=true isoladamente não tornam um documento acessível.")
                     .font(.callout).foregroundStyle(.secondary)
                 Text("A revisão humana continua necessária: ordem de leitura, títulos, significado dos textos alternativos, tabelas, navegação e teste com leitor de tela.")

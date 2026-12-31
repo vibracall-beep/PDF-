@@ -109,6 +109,59 @@ def check_document_copies(root,source):
     print('Portable document tools: blank pages, inspection, properties and exact visible pixels passed.',flush=True)
 
 
+def ocr_fixture_font():
+    """Use only in-memory font bytes supplied by the signed Python packages."""
+    import io
+    import fitz
+    from PIL import ImageFont
+
+    # MuPDF includes a Base-14 sans face. Pillow supplies its own scalable
+    # Aileron fallback. Neither route searches for a font file on the Mac.
+    try:
+        return ImageFont.truetype(io.BytesIO(fitz.Font('helv').buffer), 60)
+    except (OSError, RuntimeError, ValueError):
+        return ImageFont.load_default(size=60)
+
+
+def check_portable_ocr(root):
+    """Require searchable results for both the OCR and verified PDF/A paths."""
+    import fitz
+    from PIL import Image, ImageDraw
+    from pdf_engine import run
+
+    font = ocr_fixture_font()
+    phrase = 'PDF portable verification'
+    with Image.new('RGB', (1600, 400), 'white') as image:
+        ImageDraw.Draw(image).text((50, 100), phrase, fill='black', font=font)
+        image.save(root / 'scan.png')
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=800, height=200)
+        page.insert_image(page.rect, filename=str(root / 'scan.png'))
+        pdf.save(root / 'scan.pdf')
+    with fitz.open(root / 'scan.pdf') as pdf:
+        if len(pdf) != 1 or pdf[0].get_text().strip() or len(pdf[0].get_images()) != 1:
+            raise RuntimeError('The portable OCR fixture must be image-only.')
+
+    def require_recognition(path):
+        with fitz.open(path) as pdf:
+            if len(pdf) != 1 or not pdf.is_pdf or pdf.is_repaired:
+                raise RuntimeError('Invalid OCR output: ' + path.name)
+            page = pdf[0]
+            # Tesseract versions may punctuate or wrap the same line
+            # differently. Every word must still be extractable and searchable.
+            text = page.get_text().casefold()
+            if any(word.casefold() not in text or not page.search_for(word)
+                   for word in phrase.split()):
+                raise RuntimeError('Missing searchable text in ' + path.name)
+
+    subprocess.run(['ocrmypdf', '--force-ocr', '--output-type', 'pdf', '--optimize', '0',
+                    '-l', 'eng', str(root / 'scan.pdf'), str(root / 'ocr.pdf')],
+                   check=True, capture_output=True, timeout=180)
+    require_recognition(root / 'ocr.pdf')
+    run('pdfa', [root / 'scan.pdf'], root / 'archived.pdf', dict(language='eng', archive_profile='2b'))
+    require_recognition(root / 'archived.pdf')
+
+
 def main():
     app = Path(sys.argv[1]).resolve(strict=True)
     runtime = app / 'Contents/Resources/runtime'
@@ -166,7 +219,6 @@ def main():
     if not matched_font or not Path(matched_font).is_file():
         raise RuntimeError('Private fontconfig could not find an installed font.')
     import fitz
-    from PIL import Image, ImageDraw, ImageFont
     from docx import Document
     from playwright.sync_api import sync_playwright
     import pyhanko.sign.signers
@@ -213,23 +265,7 @@ def main():
         subprocess.run(['qpdf', '--check', str(source)], check=True, capture_output=True)
         subprocess.run(['gs', '-dBATCH', '-dNOPAUSE', '-sDEVICE=pdfwrite',
                         '-sOutputFile=' + str(root / 'ghostscript.pdf'), str(source)], check=True, capture_output=True)
-        # Genuine image-only OCR through both bundled Tesseract and OCRmyPDF.
-        font = ImageFont.truetype('/System/Library/Fonts/Supplemental/Arial.ttf', 60)
-        image = Image.new('RGB', (1600, 400), 'white')
-        ImageDraw.Draw(image).text((50, 100), 'PDF portable verification', fill='black', font=font)
-        image.save(root / 'scan.png')
-        with fitz.open() as pdf:
-            page = pdf.new_page(width=800, height=200)
-            page.insert_image(page.rect, filename=str(root / 'scan.png'))
-            pdf.save(root / 'scan.pdf')
-        subprocess.run(['ocrmypdf', '--force-ocr', '--output-type', 'pdf', '--optimize', '0',
-                        '-l', 'eng', str(root / 'scan.pdf'), str(root / 'ocr.pdf')], check=True, capture_output=True, timeout=180)
-        with fitz.open(root / 'ocr.pdf') as pdf:
-            assert 'verification' in pdf[0].get_text().lower()
-        run('pdfa',[root/'scan.pdf'],root/'archived.pdf',dict(language='eng',archive_profile='2b'))
-        with fitz.open(root/'archived.pdf') as pdf:
-            if not pdf[0].search_for('verification'):
-                raise RuntimeError('Searchable text not preserved by the packaged archival converter.')
+        check_portable_ocr(root)
     print('Portable runtime: Python/TLS paths, private fontconfig, Office, browser, Ghostscript, qpdf, OCR and standards passed.', flush=True)
 
 

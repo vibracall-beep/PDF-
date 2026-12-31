@@ -220,7 +220,7 @@ struct ReaderWorkspaceView: View {
     }
     func readerSidebar(_ document:PDFDocument) -> some View {
         VStack(spacing:12) {
-            Picker("Navegação",selection:$sidebarTab) { Text("Páginas").tag("Páginas"); Text("Sumário").tag("Sumário"); Text("Marcas").tag("Marcas") }.pickerStyle(.segmented).labelsHidden()
+            Picker("Navegação",selection:$sidebarTab) { Text("Páginas").tag("Páginas"); Text("Sumário").tag("Sumário"); Text("Marcas").tag("Marcas") }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("Navegação do documento")
             ScrollView {
                 if sidebarTab == "Páginas" {
                     LazyVStack(spacing:14) {

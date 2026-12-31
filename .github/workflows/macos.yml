@@ -140,6 +140,8 @@ jobs:
           if-no-files-found: ignore
       - name: Capture native window preview
         id: preview
+        env:
+          PDF_CAPTURE_DOCUMENT_PANELS: "1"
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.native.outcome == 'success' }}
         run: |
           python3 scripts/run-with-timeout.py --seconds 300 --sample-on-timeout -- "$RUNNER_TEMP/pdf-installed/PDF.app/Contents/MacOS/PDF" --render-preview "$RUNNER_TEMP/PDF-preview.png"
@@ -158,6 +160,13 @@ jobs:
             ${{ runner.temp }}/PDF-preview.revisao-ocr.source.pdf
             ${{ runner.temp }}/PDF-preview.revisao-ocr.analysis.json
           if-no-files-found: ignore
+      - name: Retain accessible document creation and privacy panels
+        if: ${{ !cancelled() && steps.preview.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: PDF-document-panels-${{ matrix.runner }}
+          path: ${{ runner.temp }}/DocumentPanels
+          if-no-files-found: error
       - name: Record Apple Vision capability independently
         id: vision
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.native.outcome == 'success' }}

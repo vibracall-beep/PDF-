@@ -189,7 +189,7 @@ def verify_archive(directory, origin):
                 applicationVersion=validation.get('applicationVersion'))
 
 
-def report(verified, destination, gui_directory):
+def report(verified, destination, gui_directory, installer=None):
     import cross_gui_evidence as gui
     gui.verify_receipt(gui_directory, verified)
     def value(*arguments):
@@ -210,6 +210,10 @@ def report(verified, destination, gui_directory):
                   rebuiltOnDestination=False, developerToolsOnDestinationRequired=False,
                   appleNotarized=False, signing='ad-hoc', physicalM4Measured=False,
                   neuralEngineMeasured=False, humanVoiceOverTested=False)
+    if installer is not None:
+        proof=regular_json(installer,8192)
+        require(proof.get('archiveSHA256')==verified['archiveSHA256'],'Different archive used by the installer.')
+        result['oneDownloadInstaller']=proof
     write_json(destination, result)
     print(json.dumps(result, indent=2))
 
@@ -219,6 +223,7 @@ def main():
     parser.add_argument('operation', choices=('origin', 'archive', 'report'))
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--input', type=Path)
+    parser.add_argument('--installer', type=Path)
     parser.add_argument('--directory', type=Path)
     args = parser.parse_args()
     try:
@@ -234,7 +239,7 @@ def main():
             write_json(args.output, result)
             print('Authenticated source archive SHA-256:', result['archiveSHA256'])
         else:
-            report(regular_json(args.input, 32768), args.output, args.directory)
+            report(regular_json(args.input, 32768), args.output, args.directory, args.installer)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError) as error:
         parser.exit(1, 'Cross-OS evidence rejected: ' + str(error) + '\n')
 

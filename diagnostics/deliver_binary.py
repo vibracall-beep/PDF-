@@ -15,6 +15,7 @@ import cross_gui_evidence as gui
 import delivery_archives
 import delivery_lifecycle as lifecycle
 import delivery_parts
+import mac_installer
 import portable_compatibility as portable
 import retain_evidence as evidence
 
@@ -46,6 +47,7 @@ CROSS_STEPS = (
     'Bind the installed GUI to the unchanged authenticated archive',
     'Capture the installed binary GUI once outside the dependency sandbox',
     'Validate and bind all original GUI artifacts',
+    'Install the owner ZIP in a clean Mac folder and verify its seal',
     'Publish the exact cross-OS measurement and target hardware identity',
     'Retain evidence without relabeling a failed installation',
 ) + lifecycle.CROSS_STEPS
@@ -316,6 +318,17 @@ def prepare(api, origins, directory):
         script = payload / 'reassemble-binary.sh'
         with script.open('xb') as output: output.write(delivery_parts.reassembly_script(plan))
         add(script, 'verified-byte-reassembly-instructions')
+    proof=cross_report.get('oneDownloadInstaller')
+    if plan['mode']=='single' and plan['bytes']<mac_installer.LIMIT:
+        packaged=payload/mac_installer.NAME
+        generated=mac_installer.build(original,binary_dir/'install-binary.sh',plan['sha256'],packaged)
+        require(proof==dict(generated,mode='single',freshInstall=True,sealVerified=True)
+                and proof.get('freshInstall') is True and proof.get('sealVerified') is True,
+                'Owner ZIP differs from the verified fresh installation on the Mac.')
+        add(packaged,'cross-tested-macos-installer')
+    elif plan['bytes']>=mac_installer.LIMIT:
+        require(proof==dict(mode='separate-files',archiveSHA256=plan['sha256']),
+                'Missing large package proof.')
     for item in origins['native']:
         target = incoming / (item['name'] + '.zip')
         measured = download_artifact(api, item, target, evidence.MAX_ARTIFACT)
@@ -340,6 +353,11 @@ def prepare(api, origins, directory):
             'Baixe os assets deste rascunho pelo GitHub autenticado. Confira os hashes antes de executar scripts.\n'
             'SHA-256 do instalador: ' + source_verified['installerSHA256'] + '\n'
             'SHA-256 do tar completo: ' + plan['sha256'] + '\n')
+    if mac_installer.NAME in records:
+        text = ('Para instalar com um único download, baixe ' + mac_installer.NAME + '.\n'
+                'Confira o SHA-256 do ZIP antes de abri-lo.\n' + records[mac_installer.NAME]['sha256'] + '\n'
+                'Extraia a pasta PDF-Mac inteira e abra Instalar-PDF.command.\n\n'
+                'Como alternativa, siga a instalação manual abaixo.\n' + text)
     if plan['mode'] == 'byte-parts':
         text += 'Na pasta dos assets, execute: bash reassemble-binary.sh\nUse o caminho do tar informado pela recomposição.\n'
     text += ('Instale com: bash install-binary.sh /caminho/PDF-arm64.tar.gz ' + plan['sha256']
@@ -378,6 +396,11 @@ def publish_draft(api, prepared, directory, source_id, commit, cross_id, cross_c
     # This operation creates/completes a draft only. No public-publish operation exists.
     tag = 'delivery-' + commit[:12] + '-' + source_id + '-' + cross_id
     body = description(source_id, commit, cross_id, cross_commit, sha)
+    if mac_installer.NAME in prepared['records']:
+        body = ('**Instalação em um único download**\n\nBaixe apenas \x60' + mac_installer.NAME
+                + '\x60, confira o SHA-256 e extraia a pasta inteira. Abra \x60Instalar-PDF.command\x60. '
+                'O guia está dentro do ZIP.\n\nSHA-256 do ZIP \x60' + prepared['records'][mac_installer.NAME]['sha256']
+                + '\x60\n\n' + body)
     matches = [item for item in api.listing('/releases') if item.get('tag_name') == tag]
     require(len(matches) <= 1, 'Ambiguous existing delivery drafts.')
     release = matches[0] if matches else api.json('/releases', 'POST', {

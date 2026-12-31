@@ -105,6 +105,12 @@ class MemoryGitHub:
             nativeSmokePassed=True, rebuiltOnDestination=False, developerToolsOnDestinationRequired=False,
             appleNotarized=False, signing='ad-hoc', physicalM4Measured=False,
             neuralEngineMeasured=False, humanVoiceOverTested=False)
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            (root/'data').write_bytes(self.tar)
+            (root/'installer').write_bytes(self.installer)
+            proof=gate.mac_installer.build(root/'data',root/'installer',self.sha,root/'archive.zip')
+            report['oneDownloadInstaller']=dict(proof,mode='single',freshInstall=True,sealVerified=True)
         self.cross_files = {'PDF-cross-origin.json': encoded(origin), 'PDF-cross-verified.json': encoded(verified),
                             'PDF-cross-platform.json': encoded(report), 'PDF-cross-isolation.log': b'Original complete isolation log\n'}
         self.cross_files.update(synthetic_gui_files(verified, self.manifest))
@@ -182,10 +188,27 @@ class DeliveryTests(unittest.TestCase):
         return gate.deliver(api, '123', api.commit, api.sha, '456', api.control, self.root / name,
                             policy=gate.lifecycle.POLICY)
 
+    def test_draft_rejects_missing_changed_and_uninstalled_owner_zip(self):
+        for index,(key,value) in enumerate((('sha256','1'*64),('launcherSHA256','3'*64),('archiveSHA256','f'*64),
+                                           ('freshInstall',False),('sealVerified',False),('freshInstall',1),('remove',None))):
+            api=copy.deepcopy(self.api)
+            report=json.loads(api.cross_files['PDF-cross-platform.json'])
+            if key=='remove': report.pop('oneDownloadInstaller')
+            else: report['oneDownloadInstaller'][key]=value
+            api.cross_files['PDF-cross-platform.json']=encoded(report)
+            api.replace_artifact(456,'PDF-cross-platform-validated',zip_bytes(api.cross_files))
+            with self.assertRaisesRegex(ValueError,'Owner ZIP'):
+                self.deliver(api,'changed-'+str(index))
+            self.assertEqual(api.create_count,0)
+            self.assertEqual(api.upload_count,0)
+
     def test_exact_binary_original_sources_and_limits_are_retained_in_a_draft(self):
         result = self.deliver()
-        self.assertTrue(result['draft']); self.assertEqual(result['verifiedAssets'], 76)
+        self.assertTrue(result['draft']); self.assertEqual(result['verifiedAssets'], 77)
         self.assertEqual(result['archiveSHA256'], self.api.sha)
+        with zipfile.ZipFile(self.root/'delivery/payload'/gate.mac_installer.NAME) as z:
+            self.assertEqual(z.read('PDF-Mac/PDF-arm64.tar.gz'),self.api.tar)
+            self.assertTrue(z.read('PDF-Mac/Instalar-PDF.command').endswith(self.api.installer))
         self.assertNotIn('applicationApproved', result)
         provenance = json.loads((self.root / 'delivery/payload' / gate.PROVENANCE).read_text())
         self.assertEqual(provenance['cross']['commit'], self.api.control)
@@ -405,20 +428,20 @@ class DeliveryTests(unittest.TestCase):
 
     def test_idempotent_rerun_compares_bytes_and_published_or_changed_assets_are_refused(self):
         first = self.deliver(); second = self.deliver(name='second')
-        self.assertEqual(first, second); self.assertEqual(self.api.upload_count, 76)
+        self.assertEqual(first, second); self.assertEqual(self.api.upload_count, 77)
         api = copy.deepcopy(self.api); api.release['draft'] = False
         with self.assertRaises(evidence.EvidenceFailure): self.deliver(api, 'published')
-        self.assertEqual(api.upload_count, 76)
+        self.assertEqual(api.upload_count, 77)
         api = copy.deepcopy(self.api); asset = api.assets[0]; asset.pop('digest')
         api.payloads['/releases/assets/' + str(asset['id'])] = b'x' * asset['size']
         with self.assertRaises(evidence.EvidenceFailure): self.deliver(api, 'tampered')
-        self.assertEqual(api.upload_count, 76)
+        self.assertEqual(api.upload_count, 77)
 
     def test_interrupted_draft_is_completed_without_replacing_existing_assets(self):
         self.deliver(); missing = self.api.assets.pop()
         self.api.payloads.pop('/releases/assets/' + str(missing['id']))
         self.deliver(name='resumed')
-        self.assertEqual(self.api.upload_count, 77); self.assertEqual(len(self.api.assets), 76)
+        self.assertEqual(self.api.upload_count, 78); self.assertEqual(len(self.api.assets), 77)
 
     def test_state_changed_during_final_download_is_not_reported_as_a_draft(self):
         original = self.api.download

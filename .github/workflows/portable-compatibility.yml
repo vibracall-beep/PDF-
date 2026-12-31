@@ -137,18 +137,28 @@ jobs:
             --archive "$RUNNER_TEMP/PDF-source-binary/PDF-arm64.tar.gz" \
             --manifest "$RUNNER_TEMP/PDF-source-binary/distribution-manifest.json" \
             --verified "$RUNNER_TEMP/PDF-cross-evidence/PDF-cross-verified.json"
+      - name: Install the owner ZIP in a clean Mac folder and verify its seal
+        id: owner_installer
+        run: |
+          set -euo pipefail
+          python3 compatibility-control/diagnostics/mac_installer.py \
+            --directory "$RUNNER_TEMP/PDF-source-binary" \
+            --source "$GITHUB_WORKSPACE/source/scripts/install-binary.sh" \
+            --runner "$RUNNER_TEMP" --sha "$PDF_EXPECTED_SHA" \
+            --output "$RUNNER_TEMP/verified-mac-installer.json"
       - name: Publish the exact cross-OS measurement and target hardware identity
         id: report
         run: |
           python3 compatibility-control/diagnostics/portable_compatibility.py report \
             --input "$RUNNER_TEMP/PDF-cross-evidence/PDF-cross-verified.json" \
             --directory "$RUNNER_TEMP/PDF-cross-evidence" \
+            --installer "$RUNNER_TEMP/verified-mac-installer.json" \
             --output "$RUNNER_TEMP/PDF-cross-evidence/PDF-cross-platform.json"
       - name: Retain evidence without relabeling a failed installation
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ steps.window_lifecycle.outcome == 'success' && steps.install.outcome == 'success' && steps.isolated.outcome == 'success' && steps.gui_origin.outcome == 'success' && steps.gui_capture.outcome == 'success' && steps.gui_validate.outcome == 'success' && steps.report.outcome == 'success' && 'PDF-cross-platform-validated' || 'PDF-cross-platform-unvalidated' }}
+          name: ${{ steps.window_lifecycle.outcome == 'success' && steps.install.outcome == 'success' && steps.isolated.outcome == 'success' && steps.gui_origin.outcome == 'success' && steps.gui_capture.outcome == 'success' && steps.gui_validate.outcome == 'success' && steps.owner_installer.outcome == 'success' && steps.report.outcome == 'success' && 'PDF-cross-platform-validated' || 'PDF-cross-platform-unvalidated' }}
           path: ${{ runner.temp }}/PDF-cross-evidence
           if-no-files-found: ignore
           retention-days: 7

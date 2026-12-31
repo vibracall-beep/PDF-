@@ -107,7 +107,9 @@ struct ReaderWorkspaceView: View {
         HStack(spacing:10) {
             GeometryReader { geometry in
                 ScrollView(.horizontal,showsIndicators:true) {
-                    toolbarContent.frame(minWidth:geometry.size.width,alignment:.leading)
+                    toolbarContent(width: geometry.size.width)
+                        .controlSize(geometry.size.width < 770 ? .small : .regular)
+                        .frame(minWidth:geometry.size.width,alignment:.leading)
                 }.help("Role horizontalmente para acessar todos os controles de leitura")
             }
             if pinSave && visible("save",in:hiddenToolbar) {
@@ -124,24 +126,30 @@ struct ReaderWorkspaceView: View {
             }.padding(22)
         }.frame(width:420,height:580)
     }
-    var toolbarContent:some View {
-        HStack(spacing:10) {
+    private func toolbarContent(width: CGFloat) -> some View {
+        HStack(spacing:width < 550 ? 4 : (width < 770 ? 6 : 10)) {
             ForEach(ReaderBarLayout.visible(toolbarOrder,hidden:hiddenToolbar,defaults:ReaderBarLayout.primary,pinSave:pinSave)) { item in
-                HStack(spacing:0) { toolbarItem(item.id) }
+                HStack(spacing:0) { toolbarItem(item.id, width:width) }
                     .accessibilityElement(children:.contain).accessibilityLabel(item.title)
                     .accessibilityIdentifier("pdf.reader.toolbar."+item.id)
             }
         }
     }
-    @ViewBuilder private func toolbarItem(_ id:String) -> some View {
+    @ViewBuilder private func toolbarItem(_ id:String, width:CGFloat) -> some View {
         switch id {
         case "sidebar":
             Button { showSidebar.toggle() } label: { Image(systemName:"sidebar.left") }
                 .help("Mostrar páginas e sumário").accessibilityLabel(showSidebar ? "Ocultar páginas e sumário" : "Mostrar páginas e sumário")
-        case "open": Button("Abrir",systemImage:"folder") { model.open() }
+        case "open":
+            if width < 550 {
+                Button { model.open() } label: { Image(systemName:"folder") }
+                    .accessibilityLabel("Abrir arquivo").help("Abrir arquivo")
+            } else { Button("Abrir",systemImage:"folder") { model.open() } }
         case "search":
             HStack(spacing:8) {
-                TextField("Buscar no documento",text:$search).textFieldStyle(.roundedBorder).frame(minWidth:110,maxWidth:200).focused($focusedField,equals:.search).onSubmit { find() }.accessibilityIdentifier("pdf.reader.search")
+                TextField(width < 550 ? "Buscar" : "Buscar no documento",text:$search)
+                    .textFieldStyle(.roundedBorder).frame(width: width < 550 ? 84 : (width < 770 ? 146 : 200))
+                    .accessibilityLabel("Buscar no documento").focused($focusedField,equals:.search).onSubmit { find() }.accessibilityIdentifier("pdf.reader.search")
                 if model.searching {
                     Button { model.cancelSearch() } label: { Image(systemName:"xmark.circle") }.help("Cancelar busca").accessibilityLabel("Cancelar busca")
                     ProgressView().controlSize(.small).accessibilityLabel("Busca em andamento")
@@ -155,7 +163,11 @@ struct ReaderWorkspaceView: View {
                 Button { changeZoom(increase:true) } label: { Image(systemName:"plus.magnifyingglass") }.help("Ampliar").accessibilityLabel("Ampliar zoom")
             }
         case "compare": comparisonMenu
-        case "fit": Button("Ajustar") { model.setReaderMagnification(autoScale: true) }.help("Ajustar à janela")
+        case "fit":
+            if width < 550 {
+                Button { model.setReaderMagnification(autoScale: true) } label: { Image(systemName:"arrow.up.left.and.arrow.down.right") }
+                    .accessibilityLabel("Ajustar à janela").help("Ajustar à janela")
+            } else { Button("Ajustar") { model.setReaderMagnification(autoScale: true) }.help("Ajustar à janela") }
         case "save": saveButton
         case "options":
             Menu {
@@ -185,11 +197,18 @@ struct ReaderWorkspaceView: View {
             .help("Salvar uma nova cópia do documento")
             .accessibilityIdentifier("pdf.reader.save-copy")
     }
-    var annotationToolbar:some View {
-        ScrollView(.horizontal,showsIndicators:false) {
+    @ViewBuilder var annotationToolbar:some View {
+        if showInspector {
+            annotationControls.labelStyle(.iconOnly).controlSize(.small)
+        } else {
+            annotationControls
+        }
+    }
+    private var annotationControls:some View {
+        ScrollView(.horizontal,showsIndicators:true) {
             HStack {
                 ForEach(ReaderBarLayout.visible(annotationOrder,hidden:hiddenAnnotations,defaults:ReaderBarLayout.annotations)) { item in
-                    HStack(spacing:0) { annotationItem(item.id) }
+                    HStack(spacing:0) { annotationItem(item.id).help(item.title) }
                         .accessibilityElement(children:.contain).accessibilityLabel(item.title)
                         .accessibilityIdentifier("pdf.reader.annotation."+item.id)
                 }

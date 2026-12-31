@@ -328,7 +328,7 @@ def _inspect(doc, source_hash, pages):
             objects.append(entry);private[entry['id']]=internal
         if len(objects)>OBJECT_LIMIT: raise ValueError('O PDF excede 100.000 objetos inspecionáveis. Selecione menos páginas.')
     return dict(version=1,source_sha256=source_hash,page_count=len(doc),pages=page_reports,objects=objects,
-        limitations=['Only isolated horizontal text runs, homogeneous consecutive paragraph groups, uniquely placed axis-aligned images and isolated rectangle/axis-aligned line primitives are editable.',
+        limitations=['Only isolated horizontal text runs, homogeneous consecutive paragraph groups, uniquely placed axis-aligned images and isolated rectangles, axis-aligned lines and single closed paths with up to 64 segments are editable.',
                      'Font substitution requires explicit consent; arbitrary content-stream reconstruction is not claimed.']),private
 
 

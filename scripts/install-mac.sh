@@ -110,6 +110,9 @@ export HOMEBREW_NO_AUTO_UPDATE=1
 brew install python@3.12 qpdf ocrmypdf tesseract-lang openjdk@21
 [[ -x /opt/homebrew/bin/qpdf ]] || fail 'O verificador qpdf não foi instalado em /opt/homebrew/bin. Nenhum aplicativo novo será ativado.'
 /opt/homebrew/bin/qpdf --version
+PDF_OCR_VERSION="$(/opt/homebrew/bin/ocrmypdf --version)"
+[[ "$PDF_OCR_VERSION" =~ ^([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 17 )) || fail 'Atualize o OCRmyPDF do Homebrew para a versão 17 ou posterior. Versões antigas podem gerar texto ilegível no PDF/A.'
+printf "OCRmyPDF %s\n" "$PDF_OCR_VERSION"
 PDF_PYTHON="$(brew --prefix python@3.12)/bin/python3.12"
 if [[ ! -x /Applications/LibreOffice.app/Contents/MacOS/soffice ]] && ! command -v soffice >/dev/null 2>&1; then
   # A runner image can predate a same-version cask checksum correction.
@@ -137,6 +140,12 @@ printf '%s\n' "$PDF_LANGUAGES" | grep -qx eng || fail 'Tesseract não encontrou 
 printf '%s\n' "$PDF_LANGUAGES" | grep -qx por || fail 'Tesseract não encontrou o idioma português.'
 mkdir -p "$PDF_BUNDLE/Contents/MacOS" "$PDF_BUNDLE/Contents/Resources/engine" "$PDF_BUNDLE/Contents/Resources/runtime/bin"
 cp "$PDF_BINARY_DIR/PDF" "$PDF_BUNDLE/Contents/MacOS/PDF"
+# Compile the included local network while building, never on the destination.
+PDF_TOPIC_SOURCE="engine/models/DocumentTopic.mlmodel"
+PDF_TOPIC_SHA="$(/usr/bin/shasum -a 256 "$PDF_TOPIC_SOURCE")"
+[[ "${PDF_TOPIC_SHA%% *}" == "a7909cff4810d80f504d1dc8305ffcc2c30e1a9abd7f6610fe7d78782858a6bb" ]] || fail 'A assinatura de integridade do modelo temático não confere.'
+xcrun coremlcompiler compile "$PDF_TOPIC_SOURCE" "$PDF_BUNDLE/Contents/Resources"
+[[ -d "$PDF_BUNDLE/Contents/Resources/DocumentTopic.mlmodelc" ]] || fail 'O modelo Core ML não foi compilado.'
 # Copy all engine modules, but no Python caches or development files.
 find engine -type f -name '*.py' -print0 | while IFS= read -r -d '' PDF_MODULE; do
   mkdir -p "$PDF_BUNDLE/Contents/Resources/$(dirname "$PDF_MODULE")"

@@ -6,6 +6,7 @@ import NaturalLanguage
 /// for the language-model check. This does not claim to test generated answers.
 enum SemanticAuditChecks {
     static func run() throws {
+        try DocumentTopicModel.verifyInstalled()
         var checks = 0
         func require(_ value: @autoclosure () -> Bool, _ message: String) throws {
             checks += 1

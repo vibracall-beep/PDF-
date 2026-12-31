@@ -70,6 +70,19 @@ jobs:
             --app "$RUNNER_TEMP/PDF-window-lifecycle/early/PDF.app" --source-commit "$GITHUB_SHA" \
             --scope minimal-diagnostic --receipt "$RUNNER_TEMP/PDF-window-lifecycle/early-receipt.json" \
             2>&1 | tee -a "$RUNNER_TEMP/PDF-window-lifecycle/early.log"
+      - name: Verify the bundled Core ML network and measure available hardware
+        id: compute
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/PDF-compute/PDF.app"
+          mkdir -p "$(dirname "$app")"
+          /usr/bin/ditto "$RUNNER_TEMP/PDF-window-lifecycle/early/PDF.app" "$app"
+          mkdir -p "$app/Contents/Resources"
+          xcrun coremlcompiler compile engine/models/DocumentTopic.mlmodel "$app/Contents/Resources"
+          codesign --force --sign - --timestamp=none "$app"
+          codesign --verify --strict "$app"
+          python3 scripts/run-with-timeout.py --seconds 90 --sample-on-timeout -- \
+            "$app/Contents/MacOS/PDF" --compute-audit
       - name: Install native PDF structural checker
         id: qpdf
         if: ${{ !cancelled() && steps.compile.outcome == 'success' && steps.window_early.outcome == 'success' }}

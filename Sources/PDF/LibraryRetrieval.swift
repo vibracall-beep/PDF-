@@ -122,7 +122,12 @@ actor LibraryRetrieval {
             if vector != nil { embedded += 1 }
             candidates.append(.init(excerpt: SourceExcerpt(id: excerpt.id, page: excerpt.page, text: excerpt.text), vector: vector))
         }
-        let ranked = SemanticRanking.rank(question: query, vector: queryVector, candidates: candidates)
+        let previous = SemanticRanking.rank(question: query, vector: queryVector, candidates: candidates)
+        var ranked = previous
+        var topic: String?
+        if useEmbeddings {
+            (ranked, topic) = try DocumentTopicModel.refine(previous, question: query)
+        }
         var originals: [LibraryExcerpt] = []
         for match in ranked {
             try Task.checkCancellation()
@@ -134,6 +139,6 @@ actor LibraryRetrieval {
         let selected = Array(originals.prefix(8))
         let comparison = LibraryComparisonSources.prioritized(originals)
         let method = embedded > 0 ? "Termos pt-BR + NaturalLanguage local (até 2.000 trechos com vetores)" : "Termos pt-BR · sem modelo semântico nesta consulta"
-        return LibrarySearchResult(question: query, sources: selected, method: method, skipped: source.skipped, comparisonSources: comparison)
+        return LibrarySearchResult(question: query, sources: selected, method: (topic.map { "Termos pt-BR · Core ML local · " + $0 } ?? method), skipped: source.skipped, comparisonSources: comparison)
     }
 }

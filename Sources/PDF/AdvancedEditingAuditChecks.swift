@@ -100,6 +100,15 @@ enum AdvancedEditingAuditChecks {
         _ = try JSONSerialization.data(withJSONObject: vectorStyle, options: [.sortedKeys])
         vectorDraft.fillEnabled = false
         try require(rejects { _ = try vectorDraft.options(for: vector, pages: [page]) }, "aceitou vetor sem traço ou preenchimento")
+        for shape in ["polygon", "closed-curve"] {
+            vector.vector_shape = shape
+            try ContentInspection(version: 1, source_sha256: hash, page_count: 1, pages: [page], objects: [vector]).validate(digest: hash)
+            var closed = ContentEditDraft(vector)
+            closed.action = "replace"
+            closed.fillColor = "#2255aa"
+            try require(try closed.options(for: vector, pages: [page])["fill_color"] as? String == "#2255aa",
+                        "perdeu o preenchimento da forma fechada")
+        }
         vector.vector_shape = "line"; vector.fill_color = nil
         vectorDraft = ContentEditDraft(vector); vectorDraft.action = "replace"; vectorDraft.fillEnabled = true
         try require(rejects { _ = try vectorDraft.options(for: vector, pages: [page]) }, "aceitou preenchimento em uma linha")

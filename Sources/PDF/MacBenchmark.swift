@@ -73,6 +73,7 @@ struct BenchmarkReport: Codable, Sendable {
     var lowPowerModeAtStart: Bool? = nil
     var lowPowerModeAtEnd: Bool? = nil
     var energyMeasurement: String? = nil
+    var computeEvidence: ComputeEvidence? = nil
     var processorIdentifiesM4OrLater:Bool {
         guard let range = processor.range(of:"Apple M[0-9]+",options:.regularExpression),
               let generation = Int(processor[range].dropFirst(7)) else { return false }
@@ -193,6 +194,7 @@ struct BenchmarkReport: Codable, Sendable {
             }
         }
         try cancellation.check()
+        let compute = try ComputeEvidence.run(repetitions: repetitions) { try cancellation.check() }
         var usage = rusage()
         let peak = getrusage(RUSAGE_SELF,&usage) == 0 ? UInt64(max(0,usage.ru_maxrss)) : 0
         #if arch(arm64)
@@ -207,6 +209,7 @@ struct BenchmarkReport: Codable, Sendable {
                                sourceName:input?.lastPathComponent ?? "Amostra sintética PDF v1",sourceSHA256:hash,sourceBytes:data.count,pageCount:document.pageCount,
                                fixture:input == nil ? "text-and-vector-v1" : nil,repetitions:repetitions,metrics:metrics,
                                methodology:"Processo dedicado pelo aplicativo; arquivo de entrada copiado para pasta privada e removido ao terminar; uma execução de aquecimento e repetições sequenciais. Não limpa caches. Pico de RSS inclui geração/leitura da amostra, aquecimento e todas as operações. A amostra sintética contém texto e vetores; use o mesmo arquivo e SHA-256 para comparações entre Macs. O nome da GPU identifica disponibilidade, não mede ocupação nem uso do Neural Engine. Erros de uma operação são registrados, não convertidos em tempos zero.")
+        report.computeEvidence = compute
         report.resourcePolicy = AdaptivePerformance.current
         report.resourcePolicyAtStart = policyAtStart
         report.thermalLevelAtStart = thermalStart
@@ -263,6 +266,10 @@ struct BenchmarkReport: Codable, Sendable {
         }
         let encoder = JSONEncoder(); let decoded = try JSONDecoder().decode(BenchmarkReport.self,from:encoder.encode(report))
         guard decoded.sourceSHA256 == report.sourceSHA256, decoded.metrics.count == report.metrics.count else { throw RecoveryError.invalidRecord }
+        guard let evidence = decoded.computeEvidence, evidence.predictionMilliseconds.count == 2,
+              !evidence.neuralEngineUtilizationMeasured,
+              (evidence.gpuMilliseconds.count == 2 && evidence.unavailableReason == nil)
+              || (evidence.gpuMilliseconds.isEmpty && evidence.unavailableReason != nil) else { throw RecoveryError.invalidRecord }
         print("Benchmark harness audit passed; processor: \(report.processor); \(report.virtualization)")
     }
 }

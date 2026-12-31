@@ -360,7 +360,8 @@ def inspect_structure(path, password=''):
             reference, resources = reader.find_page_for_modification(index)
             page = reference.get_object()
             entry = dict(page=index + 1, color_spaces=[], spot_inks=[], graphics_states=[],
-                         transparency_groups=[], fonts=[], uninspected=[])
+                         transparency_groups=[], fonts=[], uninspected=[],
+                         engineering=dict(three_d=0, missing_3d_data=0))
             seen, active = set(), set()
             drawing_seen, drawing_active = set(), set()
 
@@ -620,6 +621,10 @@ def inspect_structure(path, password=''):
                 if not isinstance(annotation, g.DictionaryObject):
                     entry['uninspected'].append('Annots: anotação inválida')
                     continue
+                if str(annotation.get('/Subtype','')) == '/3D':
+                    entry['engineering']['three_d'] += 1
+                    if '/3DD' not in annotation or isinstance(_raw(annotation,'/3DD'),g.NullObject):
+                        entry['engineering']['missing_3d_data'] += 1
                 appearances = _object(_raw(annotation, '/AP'))
                 if appearances is None or isinstance(appearances, g.NullObject):
                     continue
@@ -678,7 +683,9 @@ def inspect_structure(path, password=''):
         names = _object(reader.root.get('/Names', g.DictionaryObject()))
         check('no-attached-files-or-javascript', '/EmbeddedFiles' not in names and '/JavaScript' not in names and '/AF' not in reader.root,
               'Árvores de anexos e JavaScript do catálogo.')
-        return dict(parser='pyHanko', parser_mode=parser_mode, encrypted=encrypted, pages=pages, output_intents=output_intents, findings=findings,
+        from engineering_preflight import inspect as inspect_engineering
+        engineering=inspect_engineering(reader,version,pages,parser_mode)
+        return dict(parser='pyHanko', parser_mode=parser_mode, pdfe_checks=engineering, encrypted=encrypted, pages=pages, output_intents=output_intents, findings=findings,
                     icc_limits=dict(decoded_bytes_per_stage=ICC_MAX_BYTES, encoded_bytes=ICC_MAX_ENCODED_BYTES,
                                     filter_stages=ICC_MAX_FILTERS, document_decoded_bytes=ICC_DOCUMENT_DECODE_BYTES,
                                     document_budget_used=ICC_DOCUMENT_DECODE_BYTES - icc_decode_budget[0]),

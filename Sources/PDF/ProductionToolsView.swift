@@ -125,7 +125,7 @@ struct ProductionToolsView: View {
                         }
                         Text("Mede a fração de pixels com tinta por canal em todas as páginas. Tintas especiais são simuladas em CMYK. Não representa carga máxima de tinta; PDFs protegidos exigem uma cópia desbloqueada explicitamente.").font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("Inspeciona fontes, resolução, caixas, perfis ICC, tintas especiais, sobreimpressão e transparência nos recursos declarados. Verificações PDF/X-3 usam um parser separado do conversor; o relatório identifica a cobertura e não equivale à certificação ISO ou à prova de cor física.").font(.callout)
+                    Text("Inspeciona fontes, resolução, caixas, perfis ICC, tintas especiais, sobreimpressão e transparência nos recursos declarados. A análise de PDF/X-3 e PDF/E-1 mostra a declaração, a versão e os recursos verificados. A conformidade integral exige validação específica.").font(.callout)
                 case .prepare:
                     LabeledContent("Margem de corte em pontos") { TextField("Margem de corte em pontos", value: $inset, format: .number).labelsHidden() }
                     LabeledContent("Sangria em pontos") { TextField("Sangria em pontos", value: $bleed, format: .number).labelsHidden() }
@@ -251,6 +251,14 @@ struct ProductionToolsView: View {
             if let checks = structure["pdfx_checks"] as? [String: Any], let rows = checks["checks"] as? [[String: Any]] {
                 let passed = rows.filter { $0["status"] as? String == "passed" }.count
                 summary += "\nPDF/X-3: \(passed)/\(rows.count) verificações estruturais aprovadas. Não é certificação completa."
+            }
+            if let engineering = structure["pdfe_checks"] as? [String: Any], let rows = engineering["checks"] as? [[String: Any]] {
+                let declared = engineering["identification"] as? String == "declared"
+                let pending = rows.filter { $0["status"] as? String != "passed" }.compactMap { $0["detail"] as? String }
+                let count = engineering["three_d_annotations"] as? Int ?? 0
+                summary += declared ? "\nPDF/E-1 declarado no XMP." : "\nDeclaração PDF/E-1 ausente, incompatível ou ilegível."
+                summary += " Anotações 3D encontradas \(count). Esta triagem não certifica arquivos de engenharia."
+                if !pending.isEmpty { summary += "\nRevisar para PDF/E-1\n" + pending.joined(separator: "\n") }
             }
             for intent in structure["output_intents"] as? [[String: Any]] ?? [] {
                 if let profile = intent["profile"] as? [String: Any], let description = profile["description"] as? String {

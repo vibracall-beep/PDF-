@@ -152,6 +152,61 @@ class VectorEditingTests(unittest.TestCase):
             page=doc.new_page();page.draw_bezier((40,40),(80,20),(100,100),(140,40));page.draw_line((40,180),(120,220));doc.save(source)
         _,vectors=self.inspect(source);self.assertEqual(vectors,[])
 
+    def closed_path(self,kind,join=0,overlap=False):
+        source=self.root/f'{kind}-{join}-{overlap}.pdf'
+        with fitz.open() as doc:
+            page=doc.new_page(width=600,height=580)
+            style=dict(color=(1,0,0),fill=(0,1,0),width=2,lineJoin=join,dashes='[5 3] 2')
+            if kind=='closed-curve': page.draw_oval(fitz.Rect(100,100,200,180),**style)
+            else: page.draw_polyline([(100,100),(200,110),(180,150),(130,180),(100,135)],closePath=True,**style)
+            page.insert_text((130,150 if overlap else 300),'Preserved 123')
+            page.draw_rect((130,370,300,430),color=(0,0,1),width=3)
+            doc.save(source)
+        return source
+
+    def test_closed_paths_preserve_every_pixel_under_translation(self):
+        for kind in ('polygon','closed-curve'):
+            for join in (0,1,2):
+                with self.subTest(kind=kind,join=join):
+                    source=self.closed_path(kind,join)
+                    report,objects=self.inspect(source);obj=objects[0]
+                    self.assertTrue(obj['editable'],obj);self.assertEqual(obj['vector_shape'],kind)
+                    target=list(fitz.Rect(obj['rect'])+(250,0,250,0))
+                    output=self.apply(report,[dict(action='move',id=obj['id'],rect=target)],source,name='moved-'+source.name)
+                    with fitz.open(source) as old,fitz.open(output) as new:
+                        self.assertEqual(old[0].get_pixmap(clip=fitz.Rect(obj['rect'])).samples,
+                                         new[0].get_pixmap(clip=fitz.Rect(target)).samples)
+                        self.assert_pixels_except(old[0],new[0],[obj['rect'],target])
+                        self.assertEqual(old[0].get_text(),new[0].get_text())
+                        self.assertEqual(len(new[0].get_drawings()),2)
+                    _,again=self.inspect(output)
+                    self.assertTrue(any(o['editable'] and o['vector_shape']==kind for o in again))
+
+    def test_closed_paths_resize_recolor_and_delete_as_vectors(self):
+        for kind in ('closed-curve','polygon'):
+            source=self.closed_path(kind,1);report,objects=self.inspect(source)
+            target=[300,60,470,250]
+            edited=self.apply(report,[dict(action='replace',id=objects[0]['id'],rect=target,
+                stroke_color='#0000ff',fill_color='#ff0000',stroke_width=4)],source,name='resize-'+source.name)
+            after,shapes=self.inspect(edited);shape=next(o for o in shapes if o['vector_shape']==kind)
+            self.assertEqual(shape['color'],'#0000ff');self.assertEqual(shape['fill_color'],'#ff0000')
+            for got,want in zip(shape['rect'],target): self.assertAlmostEqual(got,want,places=3)
+            removed=self.apply(after,[dict(action='delete',id=shape['id'])],edited,name='removed-'+source.name)
+            with fitz.open(source) as old,fitz.open(removed) as new:
+                self.assertEqual(len(new[0].get_drawings()),1)
+                self.assert_pixels_except(old[0],new[0],[objects[0]['rect']])
+
+    def test_closed_path_overlaps_and_too_small_areas_never_publish(self):
+        for kind in ('closed-curve','polygon'):
+            source=self.closed_path(kind,0,True);report,objects=self.inspect(source)
+            self.assertFalse(objects[0]['editable'])
+            with self.assertRaises(ValueError): self.apply(report,[dict(action='delete',id=objects[0]['id'])],source)
+            source=self.closed_path(kind);report,objects=self.inspect(source)
+            for target in ([350,200,370,220],[100,260,300,390]):
+                with self.assertRaises(ValueError):
+                    self.apply(report,[dict(action='move',id=objects[0]['id'],rect=target)],source)
+            self.assertFalse((self.root/'edited.pdf').exists())
+
     def test_text_destinations_respect_painted_stroke_extent_not_only_path_center(self):
         source=self.root/'wide-stroke.pdf'
         with fitz.open() as doc:

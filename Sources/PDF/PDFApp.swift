@@ -112,6 +112,19 @@ let tools: [Tool] = [
         if OwnedChildProcessAudit.handleCommandLineIfNeeded() { return }
         VisionWorker.handleCommandLineIfNeeded()
         let arguments = CommandLine.arguments
+        if arguments.count == 2 && arguments[1] == "--compute-audit" {
+            do {
+                try DocumentTopicModel.verifyInstalled()
+                let result = try ComputeEvidence.run(repetitions: 3) {}
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                print(String(decoding: try encoder.encode(result), as: UTF8.self))
+                exit(0)
+            } catch {
+                fputs("Falha na medição local de processamento: \(error)\n", stderr)
+                exit(1)
+            }
+        }
         if arguments.contains(CrashRecoveryAudit.argument) || arguments.contains(LibraryCrashAudit.argument) || arguments.contains("--smoke-test") || arguments.contains("--ai-audit") {
             runAsyncCLI()
         }

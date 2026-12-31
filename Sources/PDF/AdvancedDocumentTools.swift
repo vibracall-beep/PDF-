@@ -67,7 +67,7 @@ struct ContentInspection: Codable, Sendable {
             }
             try AdvancedDocumentValidation.rect(item.rect, page: item.page, pages: pages, withinPage: item.editable)
             if item.kind == "vector" {
-                guard ["line", "rectangle"].contains(item.vector_shape ?? ""), let width = item.stroke_width,
+                guard ["line", "rectangle", "polygon", "closed-curve"].contains(item.vector_shape ?? ""), let width = item.stroke_width,
                       width.isFinite, width >= 0, (!item.editable || width <= 100),
                       [item.color, item.fill_color].allSatisfy({ value in value == nil || value!.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil }),
                       item.color != nil || item.fill_color != nil else {

@@ -35,6 +35,17 @@ import Foundation
         try restored.remove(id)
         let removed = ToolPresetStore(defaults:defaults)
         try require(removed.entries(for:"png").isEmpty && removed.defaultOptions(for:"png") == nil,"Excluir configuração deixou referência padrão inválida.")
+        var archival = ToolStyleOptions()
+        for profile in ["1b", "2b", "3b"] {
+            archival.archiveProfile = profile
+            try archival.validate(toolID: "pdfa")
+            let persisted = try JSONDecoder().decode(ToolStyleOptions.self, from: JSONEncoder().encode(archival))
+            try require(persisted == archival, "O perfil PDF/A se perdeu ao restaurar preferências.")
+        }
+        archival.archiveProfile = "unsupported"
+        var wrongArchive = false
+        do { try archival.validate(toolID: "pdfa") } catch { wrongArchive = true }
+        try require(wrongArchive, "Um perfil de conversão desconhecido foi aceito.")
         var structured = ToolStyleOptions()
         structured.structureSource = "ocr"; structured.structureDPI = 240; structured.structureMinimumConfidence = 52
         structured.tableDetection = "aligned"

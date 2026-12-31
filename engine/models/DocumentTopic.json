@@ -1,0 +1,22 @@
+{
+  "training_rows": 4800,
+  "synthetic": true,
+  "test_phrases": 24,
+  "correct": 24,
+  "rejected_outside_sample": 10,
+  "negative_phrases": 10,
+  "vocabulary": 187,
+  "topics": [
+    "Contrato",
+    "Ata",
+    "Cobrança",
+    "Balanço",
+    "Nota fiscal",
+    "Procuração",
+    "Laudo técnico",
+    "Folha de pagamento"
+  ],
+  "embedding_size": 24,
+  "sha256": "a7909cff4810d80f504d1dc8305ffcc2c30e1a9abd7f6610fe7d78782858a6bb",
+  "scope": "Testes sintéticos de ordenação em português. O modelo não comprova o conteúdo de um documento."
+}

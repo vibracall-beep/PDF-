@@ -32,7 +32,7 @@ def _content_token(stream,xref):
     return g.read_object(stream,g.Reference(xref),in_content_stream=g.ContentOpReading.GRAPHIC_OPS)
 
 
-def source_states(doc,page,paint,include_text=False):
+def source_states(doc,page,paint,include_text=False,geometry=None):
     cache={};budget=0
     def unsupported(): raise UnprovedVectorState('A cor, os operadores ou o estado gráfico original não podem ser preservados por este editor.')
     def parsed(xref):
@@ -131,6 +131,7 @@ def source_states(doc,page,paint,include_text=False):
         components=numbers(values,space[1] if isinstance(space,tuple) else (3 if space=='/DeviceRGB' else 1))
         if any(not 0<=value<=1 for value in components): unsupported()
         return space,components
+    topology=[];segments=[]
     while True:
         char=stream.read(1)
         if not char: break
@@ -180,9 +181,11 @@ def source_states(doc,page,paint,include_text=False):
             if op=='re' and not path:
                 x,y,width,height=values;clip_rectangle=fitz.Rect(x,y,x+width,y+height)*state['matrix']
             else: clip_rectangle=None
+            if geometry is not None and len(segments)<100: segments.append(op)
             path=True
         elif op=='h':
             if operands: unsupported()
+            if geometry is not None and len(segments)<100: segments.append(op)
         elif op in ('S','s','f','F','f*','B','B*','b','b*'):
             if operands: unsupported()
             matrix=state['matrix']
@@ -190,8 +193,11 @@ def source_states(doc,page,paint,include_text=False):
             if path:
                 if op not in ('S','s'): paths.append(('fill-path',state['fill']))
                 if op in ('S','s','B','B*','b','b*'): paths.append(('stroke-path',state['stroke']))
-            path=False
-        elif op=='n': path=False;clip_rectangle=None
+                if geometry is not None:
+                    if op in ('s','b','b*'): segments.append('h')
+                    topology.extend([tuple(segments)]*(len(paths)-len(topology)))
+            path=False;segments=[]
+        elif op=='n': path=False;clip_rectangle=None;segments=[]
         elif op in ('W','W*'):
             matrix=state['matrix']
             # CoreGraphics clips to the complete page. This cannot hide or
@@ -231,11 +237,13 @@ def source_states(doc,page,paint,include_text=False):
         if len(text_indices)==len(text_paints): result.update(zip(text_indices,text_paints))
         elif len(set(text_paints))==1: result.update((index,text_paints[0]) for index in text_indices)
         elif text_indices or text_paints: unsupported()
+    if geometry is not None:
+        geometry.update({index:ops for (index,_),ops in zip(observed,topology)})
     return result
 
 
-def prove(doc,page,paint,include_text=False):
-    try: return source_states(doc,page,paint,include_text=include_text)
+def prove(doc,page,paint,include_text=False,geometry=None):
+    try: return source_states(doc,page,paint,include_text=include_text,geometry=geometry)
     except (ValueError,TypeError,KeyError,IndexError,AttributeError,RuntimeError,RecursionError,OverflowError,PdfReadError): return None
 
 

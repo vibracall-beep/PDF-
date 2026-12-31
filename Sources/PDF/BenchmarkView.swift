@@ -244,6 +244,13 @@ struct BenchmarkView: View {
                 }.padding(14).background(Color(nsColor:.controlBackgroundColor),in:RoundedRectangle(cornerRadius:12))
             }
             Text("\(PortugueseCount.label(report.pageCount, "página", "páginas")) · \(PortugueseCount.label(report.repetitions, "medição", "medições")) por operação após aquecimento · mediana em milissegundos.").font(.caption)
+            if let evidence = report.computeEvidence {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Medições independentes").font(.headline)
+                    Text(evidence.gpuDescription)
+                    Text(evidence.modelDescription)
+                }.font(.callout).textSelection(.enabled)
+            }
             Text(report.methodology).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             if let energy = report.energyMeasurement { Text(energy).font(.caption).foregroundStyle(.secondary) }
         }

@@ -215,7 +215,9 @@ actor LocalSemanticIndex {
             candidates.append(SemanticRanking.Candidate(excerpt: excerpt, vector: vector))
         }
         let method = embedded > 0 && queryVector != nil ? mode!.description : "Busca por termos · embeddings indisponíveis para este idioma no Mac"
-        let ranked = SemanticRanking.rank(question: question, vector: queryVector, candidates: candidates)
-        return SemanticEvidence.bounded(Array(ranked.prefix(5)), budget: budget, method: method)
+        let previous = SemanticRanking.rank(question: question, vector: queryVector, candidates: candidates)
+        let (ranked, topic) = try DocumentTopicModel.refine(previous, question: question)
+        return SemanticEvidence.bounded(Array(ranked.prefix(5)), budget: budget,
+            method: method + (topic.map { " · Core ML local · " + $0 } ?? ""))
     }
 }

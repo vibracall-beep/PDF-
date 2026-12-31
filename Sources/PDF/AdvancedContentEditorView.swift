@@ -274,7 +274,7 @@ private struct AdvancedContentEditorWorkspace: View {
                                         .accessibilityLabel("Espessura do traço vetorial em pontos")
                                 }
                             }
-                            if item.vector_shape == "rectangle" {
+                            if item.vector_shape != "line" {
                                 Toggle("Preenchimento", isOn: draft.fillEnabled)
                                 if draft.wrappedValue.fillEnabled { vectorColor("Cor do preenchimento", value: draft.fillColor) }
                             }
@@ -305,7 +305,13 @@ private struct AdvancedContentEditorWorkspace: View {
                 }
     }
     private func objectTitle(_ item: ContentObjectDescriptor) -> String {
-        item.kind == "vector" ? (item.vector_shape == "line" ? "Linha vetorial" : "Retângulo vetorial") : "Imagem original"
+        guard item.kind == "vector" else { return "Imagem original" }
+        switch item.vector_shape {
+        case "line": return "Linha vetorial"
+        case "polygon": return "Polígono"
+        case "closed-curve": return "Curva fechada"
+        default: return "Retângulo vetorial"
+        }
     }
     private func vectorColor(_ label: String, value: Binding<String>) -> some View {
         ColorPicker(label, selection: Binding(get: {

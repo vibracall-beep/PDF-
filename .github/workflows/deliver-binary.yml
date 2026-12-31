@@ -1,5 +1,8 @@
 name: Retain a cross-tested binary in an owner draft
 on:
+  push:
+    branches: ['codex/pdf-08-validacao-integral']
+    paths: ['.github/workflows/deliver-binary.yml']
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -24,10 +27,11 @@ on:
         type: string
 permissions: {}
 concurrency:
-  group: deliver-binary-${{ inputs.source_run_id }}-${{ inputs.cross_run_id }}
+  group: deliver-binary-${{ inputs.source_run_id || '53046272963' }}-${{ inputs.cross_run_id || '53053789882' }}
   cancel-in-progress: false
 jobs:
   verify-macos-reassembly:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.repository == 'vibracall-beep/PDF-' && github.ref == 'refs/heads/codex/pdf-08-validacao-integral' && github.actor == github.repository_owner && github.event.before == 'ce1e11a0dc58542252fd053163936d558ab21510')
     strategy:
       fail-fast: false
       matrix:
@@ -51,11 +55,11 @@ jobs:
       actions: read
       contents: write
     env:
-      PDF_SOURCE_RUN_ID: ${{ inputs.source_run_id }}
-      PDF_SOURCE_COMMIT: ${{ inputs.source_commit }}
-      PDF_EXPECTED_SHA: ${{ inputs.expected_sha256 }}
-      PDF_CROSS_RUN_ID: ${{ inputs.cross_run_id }}
-      PDF_CROSS_CONTROL_COMMIT: ${{ inputs.cross_control_commit }}
+      PDF_SOURCE_RUN_ID: ${{ inputs.source_run_id || '53046272963' }}
+      PDF_SOURCE_COMMIT: ${{ inputs.source_commit || '01f6d40578ebb3da4d29609263839e14465c6b55' }}
+      PDF_EXPECTED_SHA: ${{ inputs.expected_sha256 || 'f4a960e688141dbe768cc66de6588aa8862d012f0db0979e8b58d987ecf16718' }}
+      PDF_CROSS_RUN_ID: ${{ inputs.cross_run_id || '53053789882' }}
+      PDF_CROSS_CONTROL_COMMIT: ${{ inputs.cross_control_commit || 'ce1e11a0dc58542252fd053163936d558ab21510' }}
     steps:
       - name: Check out the delivery control only
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

@@ -23,6 +23,9 @@ A [auditoria de preservação](../diagnostics/test_preservacao_08.py) lê a vers
 - **Edição de vetores** inclui [polígonos e curvas fechadas](../tests/test_vector_editing.py) com geometria verificável. O motor recusa caminhos ambíguos, sobreposição indevida e áreas insuficientes.
 - **Pesquisa local** usa um [modelo temático em português](../engine/models/DocumentTopic.json) como sinal adicional de ordenação. As oito categorias foram avaliadas com exemplos sintéticos. A recuperação de trechos e a conferência das citações continuam separadas da classificação.
 
+- **Leitura sem modelo generativo** permite selecionar trechos para o resumo, localizar passagens relacionadas à pergunta e criar exercícios de completar frases. Cada referência é comparada ao texto original. O aplicativo identifica o modo de leitura. A tradução continua dependendo da disponibilidade do Apple Intelligence e dos idiomas.
+- **Assinatura** mantém o uso de arquivo PKCS#12 e oferece também uma identidade local do Acesso às Chaves. O painel exige seleção explícita. A integração compara o certificado antes de pedir a assinatura e verifica a resposta. Não exporta a chave privada e não libera esse modo para fluxos desassistidos.
+
 ## Verificações que exigem evidência adicional
 
 | Área | Limite |

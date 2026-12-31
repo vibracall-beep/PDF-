@@ -7,6 +7,7 @@ import NaturalLanguage
 enum SemanticAuditChecks {
     static func run() throws {
         try DocumentTopicModel.verifyInstalled()
+        try LocalReading.audit()
         var checks = 0
         func require(_ value: @autoclosure () -> Bool, _ message: String) throws {
             checks += 1

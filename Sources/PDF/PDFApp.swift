@@ -117,6 +117,7 @@ let tools: [Tool] = [
         if arguments.count == 2 && arguments[1] == "--compute-audit" {
             do {
                 try DocumentTopicModel.verifyInstalled()
+                try LocalReading.audit()
                 let result = try ComputeEvidence.run(repetitions: 3) {}
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.sortedKeys]

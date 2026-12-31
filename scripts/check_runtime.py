@@ -79,6 +79,36 @@ def check_qpdf_crypto(directory, source, executable):
             'incorrectPasswordsRejected': True, 'independentTextVerified': True}
 
 
+def check_document_copies(root,source):
+    import hashlib
+    import fitz
+    from pdf_engine import run
+    before=hashlib.sha256(source.read_bytes()).hexdigest()
+    blank=root/'blank.pdf'
+    run('blank',[],blank,{'paper':'a4','landscape':True,'count':2})
+    with fitz.open(blank) as pdf:
+        if len(pdf)!=2 or pdf[0].rect.width<=pdf[0].rect.height:
+            raise RuntimeError('Unexpected blank page geometry in the private runtime.')
+    output=root/'private-properties.json'
+    run('properties-inspect',[source],output,{})
+    state=json.loads(output.read_text())
+    if state['source_sha256']!=before: raise RuntimeError('Review does not describe the selected input.')
+    fields=dict(state['fields'],title='Verificação local')
+    run('properties-edit',[source],root/'properties.pdf',dict(source_sha256=before,fields=fields))
+    run('visual-copy',[source],root/'visual.pdf',dict(source_sha256=before,confirm_visual_export=True,dpi=120))
+    with fitz.open(root/'properties.pdf') as updated,fitz.open(root/'visual.pdf') as flat,fitz.open(source) as pdf:
+        if updated.metadata['title']!=fields['title'] or updated[0].get_text()!=pdf[0].get_text():
+            raise RuntimeError('Metadata editing changed the original text.')
+        image=flat[0].get_images()
+        if len(image)!=1 or flat[0].get_text() or flat[0].get_links() or flat.embfile_count():
+            raise RuntimeError('Unexpected objects in visual copy.')
+        if fitz.Pixmap(flat,image[0][0]).samples!=pdf[0].get_pixmap(dpi=120).samples:
+            raise RuntimeError('Visual copy changed the rendered page.')
+    if hashlib.sha256(source.read_bytes()).hexdigest()!=before:
+        raise RuntimeError('Original was changed by a copy operation.')
+    print('Portable document tools: blank pages, inspection, properties and exact visible pixels passed.',flush=True)
+
+
 def main():
     app = Path(sys.argv[1]).resolve(strict=True)
     runtime = app / 'Contents/Resources/runtime'
@@ -157,6 +187,7 @@ def main():
         run('rotate', [str(source)], str(root / 'rotated.pdf'), {'degrees': 90})
         with fitz.open(root / 'rotated.pdf') as pdf:
             assert pdf[0].rotation == 90 and 'portable verification' in pdf[0].get_text()
+        check_document_copies(root,source)
         check_qpdf_crypto(root, source, runtime / 'bin/qpdf')
         print('Portable qpdf: AES-128 authentication, incorrect passwords, AES-256 and independent text passed.', flush=True)
         run('validate-pdfua', [str(source)], str(root / 'standards.json'), {})
@@ -195,6 +226,10 @@ def main():
                         '-l', 'eng', str(root / 'scan.pdf'), str(root / 'ocr.pdf')], check=True, capture_output=True, timeout=180)
         with fitz.open(root / 'ocr.pdf') as pdf:
             assert 'verification' in pdf[0].get_text().lower()
+        run('pdfa',[root/'scan.pdf'],root/'archived.pdf',dict(language='eng',archive_profile='2b'))
+        with fitz.open(root/'archived.pdf') as pdf:
+            if not pdf[0].search_for('verification'):
+                raise RuntimeError('Searchable text not preserved by the packaged archival converter.')
     print('Portable runtime: Python/TLS paths, private fontconfig, Office, browser, Ghostscript, qpdf, OCR and standards passed.', flush=True)
 
 

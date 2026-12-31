@@ -283,6 +283,7 @@ struct LocalIntelligenceView: View {
     @State private var saved: URL?
     @State private var mode: String
     @State private var question = ""
+    @State private var preferExtracts = false
     @State private var quizCount = 5
     @State private var quizStyle = "Múltipla escolha"
     @State private var quizDifficulty = "Intermediário"
@@ -303,6 +304,15 @@ struct LocalIntelligenceView: View {
                 Text("Chat com PDF").tag("chat"); Text("Questões").tag("quiz")
             }.pickerStyle(.segmented).disabled(working)
             Text("Busca e IA locais. As citações são conferidas contra os trechos originais; isso não comprova a interpretação da IA. Confira as fontes.").font(.caption).foregroundStyle(.secondary)
+            if mode != "translate" {
+                if hasGenerator {
+                    Toggle("Usar apenas trechos literais do PDF", isOn: $preferExtracts)
+                        .disabled(working).accessibilityIdentifier("pdf.ai.extractive")
+                } else {
+                    Text("Apple Intelligence indisponível. Resumo, conversa e exercícios usarão trechos literais com páginas de origem.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if mode == "chat" { chatControls }
             else if mode == "quiz" { quizControls }
             else { documentControls }
@@ -489,11 +499,9 @@ struct LocalIntelligenceView: View {
         }
     }
 
-    private func modelAvailable() -> Bool {
-        switch SystemLanguageModel.default.availability {
-        case .available: return true
-        case .unavailable(let reason): status = "Apple Intelligence indisponível: \(reason). Verifique as configurações do macOS."; return false
-        }
+    private var hasGenerator: Bool {
+        if case .available = SystemLanguageModel.default.availability { return true }
+        return false
     }
 
     @MainActor private func preparedChunks(document: PDFDocument, url: URL?, snapshot: Bool, key: String) async throws -> [String] {
@@ -529,7 +537,8 @@ struct LocalIntelligenceView: View {
         guard ApplicationWork.isAcceptingWork else { return }
         NSApp.keyWindow?.makeFirstResponder(nil)
         let questionText = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !working, !questionText.isEmpty, let document = model.document, modelAvailable() else { return }
+        guard !working, !questionText.isEmpty, let document = model.document else { return }
+        let extractOnly = preferExtracts || !hasGenerator
         guard questionText.count <= 800 else { status = "Use até 800 caracteres por pergunta."; return }
         guard !document.isLocked else { status = "Desbloqueie o documento no leitor."; return }
         let key = documentKey, source = model.savedDocumentURL ?? model.url, snapshot = model.hasUnsavedChanges || document.isEncrypted
@@ -550,6 +559,17 @@ struct LocalIntelligenceView: View {
                 guard !context.isEmpty else {
                     memory.messages.append(PDFChatMessage(user: false, text: "Não encontrei trechos com evidências suficientes para essa pergunta. Tente incluir palavras ou nomes presentes no documento."))
                     status = "Nenhuma fonte correspondente encontrada."; return
+                }
+                if extractOnly {
+                    guard documentKey == key else { throw CancellationError() }
+                    let citations = try LocalReading.select(context.excerpts, limit: 3, question: questionText)
+                    let text = citations.isEmpty ? "Não encontrei palavras da pergunta nas fontes consultadas." :
+                        "Trechos literais para conferir\n\n" + citations.map { "Página \($0.page) · \($0.quote)" }.joined(separator: "\n\n")
+                    memory.messages.append(PDFChatMessage(user: false, text: text,
+                        pages: Array(Set(citations.map(\.page))).sorted(), references: citations, sourceKey: key))
+                    progress = 1
+                    status = "Busca local concluída. Confira o contexto nas páginas indicadas."
+                    return
                 }
                 progress = 0.5; status = "Preparando resposta com referências…"
                 let session = LanguageModelSession(instructions: GroundedPrompt.trust + "\nResponda somente com base nas fontes desta solicitação. Cada afirmação factual precisa estar sustentada pelas citações. Retorne apenas JSON válido: {\"supported\":true,\"answer\":\"resposta em português\",\"citations\":[{\"excerpt\":\"ID exato de um trecho fornecido\",\"quote\":\"cópia literal de frase que sustenta a resposta\"}]}. Não cite apenas uma página: use o ID e uma frase de pelo menos 12 caracteres do trecho. Se faltar apoio, supported deve ser false, citations deve ser [] e answer deve explicar a insuficiência.")
@@ -593,7 +613,8 @@ struct LocalIntelligenceView: View {
     private func generateQuiz() {
         guard ApplicationWork.isAcceptingWork else { return }
         NSApp.keyWindow?.makeFirstResponder(nil)
-        guard !working, let document = model.document, modelAvailable() else { return }
+        guard !working, let document = model.document else { return }
+        let extractOnly = preferExtracts || !hasGenerator
         guard !document.isLocked else { status = "Desbloqueie o documento no leitor."; return }
         let key = documentKey, source = model.savedDocumentURL ?? model.url, snapshot = model.hasUnsavedChanges || document.isEncrypted
         let count = quizCount, style = quizStyle, difficulty = quizDifficulty, topic = String(quizTopic.prefix(500))
@@ -604,6 +625,19 @@ struct LocalIntelligenceView: View {
             do {
                 try Task.checkCancellation()
                 let chunks = try await preparedChunks(document: document, url: source, snapshot: snapshot, key: key)
+                if extractOnly {
+                    let sources = try await LocalReading.extract(chunks: chunks, count: 12, topic: topic)
+                    try Task.checkCancellation()
+                    guard documentKey == key else { throw CancellationError() }
+                    let exercises = try LocalReading.exercises(sources, count: count, multiple: style == "Múltipla escolha",
+                                                               difficulty: difficulty, key: key)
+                    memory.quiz = exercises
+                    retrievalMethod = "Exercícios de completar trechos literais"
+                    progress = 1
+                    status = exercises.isEmpty ? "Nenhum trecho adequado. Tente outro tema ou use questões abertas." :
+                        "Exercícios disponíveis \(exercises.count) de \(count). Confira o gabarito na página de origem."
+                    return
+                }
                 for index in 0..<count {
                     try Task.checkCancellation()
                     let context: SemanticContext
@@ -707,10 +741,9 @@ struct LocalIntelligenceView: View {
         guard ApplicationWork.isAcceptingWork else { return }
         NSApp.keyWindow?.makeFirstResponder(nil)
         guard let document = model.document else { return }
-        switch SystemLanguageModel.default.availability {
-        case .available: break
-        case .unavailable(let reason):
-            status = "Modelo indisponível: \(reason). Verifique Apple Intelligence nas configurações do macOS."
+        let extractOnly = !translation && (preferExtracts || !hasGenerator)
+        if translation && !hasGenerator {
+            status = "A tradução precisa do modelo do Apple Intelligence instalado e habilitado no Mac."
             return
         }
         guard !document.isLocked else { status = "Desbloqueie o documento no leitor antes de usar IA."; return }
@@ -731,6 +764,19 @@ struct LocalIntelligenceView: View {
                 try Task.checkCancellation()
                 guard !chunks.isEmpty else { status = "Documento sem texto selecionável. Execute OCR primeiro."; return }
                 status = "Preparando \(PortugueseCount.label(chunks.count, "trecho", "trechos"))…"
+                if extractOnly {
+                    let citations = try await LocalReading.extract(chunks: chunks, count: 6)
+                    try Task.checkCancellation()
+                    guard documentKey == key else { throw CancellationError() }
+                    resultReferences = citations
+                    result = citations.isEmpty ? "" : "Resumo por seleção de trechos\n\n" +
+                        citations.map { "Página \($0.page)\n\($0.quote)" }.joined(separator: "\n\n")
+                    status = citations.isEmpty ? "Não encontrei texto suficiente. Confira o OCR." :
+                        "Seleção local de até seis trechos. Consulte as páginas originais para ler o contexto."
+                    retrievalMethod = "Trechos literais com páginas verificadas"
+                    progress = 1
+                    return
+                }
                 var responses: [String] = []
                 for (index, chunk) in chunks.enumerated() {
                     try Task.checkCancellation()

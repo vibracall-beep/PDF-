@@ -63,16 +63,27 @@ def parse_report(xml, standard, flavour, preflight):
         raise RuntimeError('Resposta inesperada do veraPDF.')
     reports = root.findall('./jobs/job/validationReport')
     batch = root.find('batchSummary')
-    if len(reports) != 1 or batch is None or any(int(batch.get(key,'0')) for key in ('failedToParse','encrypted','outOfMemory','veraExceptions')):
+    if (len(reports) != 1 or len(root.findall('./jobs/job')) != 1 or len(root.findall('batchSummary')) != 1
+            or batch.get('totalJobs') != '1' or any(batch.get(key) != '0' for key in
+                    ('failedToParse','encrypted','outOfMemory','veraExceptions'))):
         raise RuntimeError('veraPDF não conseguiu validar este documento. Não foi emitida uma declaração de conformidade.')
     validation = reports[0]
     if validation.get('jobEndStatus') != 'normal' or validation.get('isCompliant') not in ('true','false'):
         raise RuntimeError('A validação não terminou normalmente.')
+    profile = ('PDF/A-' + flavour if standard == 'pdfa' else 'PDF/UA-' + flavour[2:])
+    if flavour == 'ua2':
+        profile += ' + Tagged PDF'
+    if validation.get('profileName') != profile + ' validation profile':
+        raise RuntimeError('O perfil verificado pelo veraPDF difere do perfil solicitado.')
     details = validation.find('details')
-    if details is None:
+    if len(validation.findall('details')) != 1:
         raise RuntimeError('O validador não retornou contagens de regras.')
-    counts = {key: int(details.get(key,'0')) for key in ('passedRules','failedRules','passedChecks','failedChecks')}
-    if counts['passedRules'] + counts['failedRules'] == 0:
+    names = ('passedRules','failedRules','passedChecks','failedChecks')
+    if not all(details.get(key,'').isascii() and details.get(key,'').isdigit()
+               and len(details.get(key,'')) <= 16 for key in names):
+        raise RuntimeError('Contagens de regras ausentes ou inválidas no relatório.')
+    counts = {key:int(details.get(key)) for key in names}
+    if not (counts['passedRules'] + counts['failedRules']) or not (counts['passedChecks'] + counts['failedChecks']):
         raise RuntimeError('O validador não executou regras de conformidade.')
     findings = []
     for rule in details.findall('rule'):
@@ -82,7 +93,9 @@ def parse_report(xml, standard, flavour, preflight):
         findings.append(dict(severity='error', rule=f"{rule.get('specification')} / {rule.get('clause')} / {rule.get('testNumber')}",
             specification=rule.get('specification'), clause=rule.get('clause'), test_number=rule.get('testNumber'),
             message=rule.findtext('description',''), failed_checks=int(rule.get('failedChecks','0')), checks=checks))
-    compliant = validation.get('isCompliant') == 'true' and counts['failedRules'] == counts['failedChecks'] == 0
+    compliant = validation.get('isCompliant') == 'true'
+    if compliant and (counts['failedRules'] or counts['failedChecks'] or findings):
+        raise RuntimeError('O relatório declarou aprovação com falhas registradas.')
     if standard == 'pdfua' and not (preflight['has_structure_tree'] and preflight['marked']):
         compliant = False
         findings.append(dict(severity='error', rule='accessibility-structure-preflight',

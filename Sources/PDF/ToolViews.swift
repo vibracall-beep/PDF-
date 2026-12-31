@@ -201,6 +201,7 @@ struct ToolConfigurationView: View {
     @State private var height = 80.0
     @State private var startNumber = 1
     @State private var language = "por+eng"
+    @State private var archiveProfile = "2b"
     @State private var structureSource = "auto"
     @State private var structureDPI = 200
     @State private var structureMinimumConfidence = 35.0
@@ -357,9 +358,11 @@ struct ToolConfigurationView: View {
         v.structureSource = structureSource; v.structureDPI = structureDPI; v.structureMinimumConfidence = structureMinimumConfidence
         v.tableDetection = tableDetection
         v.structureDeskew = structureDeskew
+        v.archiveProfile = tool.id == "pdfa" ? archiveProfile : nil
         return v
     }
     func apply(_ v:ToolStyleOptions) {
+        archiveProfile = v.archiveProfile ?? "2b"
         editMode = v.editMode; compareMode = v.compareMode; presentationMode = v.presentationMode
         watermarkMode = v.watermarkMode; redactMode = v.redactMode; cropMode = v.cropMode
         imageExportMode = v.imageExportMode; pageSize = v.pageSize; orientation = v.orientation
@@ -526,6 +529,15 @@ struct ToolConfigurationView: View {
             Text("Use {n} para o número e {total} para o total de páginas.").font(.caption).foregroundStyle(.secondary)
         }
         if operation == "ocr" || operation == "pdfa" {
+            if operation == "pdfa" {
+                Picker("Perfil de arquivamento", selection: $archiveProfile) {
+                    Text("PDF/A-1b").tag("1b")
+                    Text("PDF/A-2b").tag("2b")
+                    Text("PDF/A-3b").tag("3b")
+                }
+                Text("O veraPDF verifica o arquivo antes de salvar a cópia. Se a verificação falhar, o original continua intacto.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Picker("Idiomas",selection:$language) { Text("Português + inglês").tag("por+eng"); Text("Português").tag("por"); Text("Inglês").tag("eng"); Text("Espanhol").tag("spa"); Text("Francês").tag("fra"); Text("Alemão").tag("deu") }
             Text("Requer os componentes de OCR e os idiomas instalados. OCR nativo Apple também está disponível em Digitalizar.").font(.caption).foregroundStyle(.secondary)
         }
@@ -848,6 +860,7 @@ struct ToolConfigurationView: View {
         if operation == "crop" && cropMode == "margin" { options["margin"] = margin }
         if operation == "numbers" { options["start"] = startNumber; options["format"] = numberFormat }
         if operation == "ocr" || operation == "pdfa" { options["language"] = language }
+        if operation == "pdfa" { options["archive_profile"] = archiveProfile }
         if operation == "protect" { options["new_password"] = newPassword }
         if operation == "form-create" {
             let included = fields.filter(\.included)

@@ -354,10 +354,15 @@ jobs:
           manifest = json.loads((root / 'PDF-binary-artifact/distribution-manifest.json').read_text())
           ai_path = root / 'PDF-local-ai.json'
           ai_status = json.loads(ai_path.read_text()).get('status', 'invalid') if ai_path.is_file() else 'not_run'
+          import plistlib
+          info = plistlib.loads((root / 'pdf-binary-installed/PDF.app/Contents/Info.plist').read_bytes())
+          expected = plistlib.loads(Path('scripts/PDF-Info.plist').read_bytes())
+          if any(not info.get(key) or info[key] != expected[key] for key in ('CFBundleShortVersionString','CFBundleVersion','CFBundleIdentifier')):
+              raise SystemExit('Installed product identity differs from source.')
           report = {'schemaVersion': 1, 'commit': os.environ['GITHUB_SHA'], 'runner': '${{ matrix.runner }}',
                     'isolatedRuntimePassed': True, 'freshInstallPassed': True, 'transactionalUpdatePassed': True, 'preferencesPreserved': True, 'wrongChecksumRejected': True,
                     'manifestEntries': len(manifest['files']), 'developerToolsOnDestinationRequired': False,
-                    'applicationVersion': '0.7.0', 'signing': 'ad-hoc', 'appleNotarized': False,
+                    'applicationVersion': info['CFBundleShortVersionString'], 'buildNumber': info['CFBundleVersion'], 'signing': 'ad-hoc', 'appleNotarized': False,
                     'appIntentsMetadataVerified': True, 'localAIStatus': ai_status,
                     'localAIGenerationSamplePassed': ai_status == 'sample_passed',
                     'physicalM4Measured': False, 'neuralEngineMeasured': False, 'energyMeasured': False,

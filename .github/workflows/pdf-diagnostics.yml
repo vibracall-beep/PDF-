@@ -1,0 +1,27 @@
+name: Independent checks for packaging and local communication
+on:
+  push:
+    branches: [codex/pdf-08-validacao-integral]
+    paths:
+      - 'Sources/**'
+      - 'engine/**'
+      - 'diagnostics/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/pdf-diagnostics.yml'
+permissions:
+  contents: read
+jobs:
+  diagnostics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run delivery and historical tests including Unix-domain IPC
+        run: |
+          python3 -m venv "$RUNNER_TEMP/verify"
+          "$RUNNER_TEMP/verify/bin/python" -m pip install -r requirements.txt
+          "$RUNNER_TEMP/verify/bin/python" -m unittest discover -s diagnostics -p 'test_*.py' -v

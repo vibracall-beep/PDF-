@@ -20,6 +20,7 @@ struct ToolStyleOptions: Codable, Equatable {
     var structureMinimumConfidence: Double?
     var tableDetection: String?
     var structureDeskew: Bool?
+    var archiveProfile: String?
 
     static let supportedTools: Set<String> = ["edit","compare","powerpoint","watermark","redact","crop","jpg","png","images","txt-pdf","epub-pdf","csv-pdf","excel-pdf","rotate","compress","numbers","signature","ocr","pdfa","flatten","word","excel","markdown","forms","fill-forms"]
 
@@ -37,6 +38,7 @@ struct ToolStyleOptions: Codable, Equatable {
             (csvDelimiter,["",",",";","\t","|"]),(language,["por+eng","por","eng","spa","fra","deu"])
         ]
         for (value, choices) in enums { try check(choices.contains(value)) }
+        if let archiveProfile { try check(["1b","2b","3b"].contains(archiveProfile)) }
         if let structureSource { try check(["auto","vector","ocr"].contains(structureSource)) }
         if let structureDPI { try check((120...400).contains(structureDPI)) }
         if let structureMinimumConfidence { try check(structureMinimumConfidence.isFinite && (0...100).contains(structureMinimumConfidence)) }

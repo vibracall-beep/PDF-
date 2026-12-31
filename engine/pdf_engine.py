@@ -506,19 +506,8 @@ def _execute(operation, inputs, output, options):
             shutil.copyfile(generated,output)
         return
     if operation in ('ocr','pdfa'):
-        from resource_budget import worker_count
-        with open_pdf(inputs[0],password) as doc, tempfile.TemporaryDirectory() as tmp:
-            protection = _encrypted_output(doc,password)
-            if protection and operation == 'pdfa':
-                raise ValueError('PDF/A não permite criptografia. Desbloqueie uma cópia explicitamente antes de converter.')
-            source = inputs[0]
-            if protection:
-                source = str(Path(tmp)/'source.pdf'); save(doc,source,encryption=fitz.PDF_ENCRYPT_NONE)
-            generated = Path(tmp)/'result.pdf'
-            _external(['ocrmypdf','--jobs',str(worker_count()),'--output-type','pdfa' if operation == 'pdfa' else 'pdf','--skip-text','--language',options.get('language','por+eng'),source,generated],timeout=1800)
-            with open_pdf(generated) as result:
-                if protection: save(result,output,**protection)
-                else: shutil.copyfile(generated,output)
+        from archive_output import convert
+        convert(operation, inputs[0], output, options, password, execute=_external)
         return
     if operation == 'html':
         from playwright.sync_api import sync_playwright
@@ -1590,7 +1579,7 @@ def capabilities():
     pyhanko=importlib.util.find_spec('pyhanko') is not None
     tesseract=bool(shutil.which('tesseract'))
     return dict(
-        version='0.7.0',operations=list(TOOLS),
+        version='0.8.0',operations=list(TOOLS),
         dependencies=dict(office=bool(office),ocr=bool(shutil.which('ocrmypdf')),tesseract=tesseract,
                           html=importlib.util.find_spec('playwright') is not None,pyhanko=pyhanko,
                           java=bool(java),verapdf=jar_status=='verified'),
@@ -1600,7 +1589,7 @@ def capabilities():
                       structured_scan_ocr=tesseract,cryptographic_signatures=pyhanko,
                       independent_standards_validation=bool(java) and jar_status=='verified'),
         limitations=['Layout reconstruction is approximate.','Visual signatures are not cryptographic signatures.',
-                     'PDF/A conversion requires validate-pdfa to establish conformance.',
+                     'PDF/A export requires veraPDF approval for the selected profile before publication.',
                      'Dependency checks inspect executable presence and the pinned JAR checksum; Java is not executed.'])
 
 

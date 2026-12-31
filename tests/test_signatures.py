@@ -72,6 +72,80 @@ class SignatureTests(unittest.TestCase):
             self.assertNotIn(self.pin,output.read_text())
             return report
 
+    def test_keychain_backend_binds_identity_to_one_verified_pdf_signature(self):
+        import asyncio
+        from cryptography.hazmat.primitives.asymmetric import padding
+        from mac_identity import LocalIdentitySigner
+        der=self.cert.public_bytes(serialization.Encoding.DER)
+        digest=hashlib.sha256(der).hexdigest()
+        calls=[]
+        def provider(kind,data):
+            calls.append(kind)
+            return self.key.sign(data,padding.PKCS1v15(),hashes.SHA256())
+        signer=LocalIdentitySigner(der,digest,provider)
+        asyncio.run(signer.async_sign_raw(b'test','sha256',dry_run=True))
+        self.assertEqual(calls,[])
+        with self.assertRaises(ValueError):LocalIdentitySigner(der,'0'*64,provider)
+        self.assertEqual(calls,[])
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'signed.pdf'
+            with patch('mac_identity.selected_signer',return_value=signer):
+                signatures.sign_pdf(self.source,path,{'identity_sha256':digest})
+            self.assertEqual(calls,['rsa'])
+            verified=self.report(path)
+            self.assertTrue(verified['all_integrity_ok'])
+            self.assertTrue(verified['all_chains_trusted'])
+            self.assertEqual(self.source.read_bytes(),self.original)
+
+    def test_keychain_refuses_invalid_ambiguous_and_automated_selections(self):
+        from mac_identity import selected_signer
+        from pdf_engine import run
+        for options in ({'identity_sha256':'absent'},{'identity_sha256':'a'*64,'certificate':str(self.p12)}):
+            with self.assertRaises(ValueError):selected_signer(options)
+        with tempfile.TemporaryDirectory() as temp:
+            target=Path(temp)/'automatic.pdf'
+            steps=[dict(operation='digital-sign',options={'identity_sha256':'a'*64})]
+            with self.assertRaisesRegex(ValueError,'identidade'):
+                run('workflow',[self.source],target,dict(steps=steps))
+            self.assertFalse(target.exists())
+
+    def test_keychain_wrong_or_cancelled_signatures_cannot_be_published(self):
+        from mac_identity import LocalIdentitySigner
+        from pdf_engine import run
+        der=self.cert.public_bytes(serialization.Encoding.DER)
+        digest=hashlib.sha256(der).hexdigest()
+        signer=LocalIdentitySigner(der,digest,lambda *_:b'')
+        with tempfile.TemporaryDirectory() as temp:
+            dest=Path(temp)/'rejected.pdf'
+            with patch('mac_identity.selected_signer',return_value=signer):
+                with self.assertRaisesRegex(ValueError,'assinatura recebida'):
+                    run('digital-sign',[self.source],dest,dict(identity_sha256=digest))
+            self.assertFalse(dest.exists())
+
+    @unittest.skipUnless(sys.platform=='darwin','Security.framework requires macOS')
+    def test_mac_framework_signature_with_ephemeral_memory_only_fixture(self):
+        # Import only our per-run fixture directly into memory, never the login Keychain.
+        import Security as sec
+        from Foundation import NSData
+        from mac_identity import select_identity
+        raw=pkcs12.serialize_key_and_certificates(b'Local fixture',self.key,self.cert,[self.ca],
+            serialization.PrivateFormat.PKCS12.encryption_builder().kdf_rounds(50000)
+            .key_cert_algorithm(pkcs12.PBES.PBESv2SHA256AndAES256CBC).hmac_hash(hashes.SHA256()).build(self.pin.encode()))
+        fingerprint=hashlib.sha256(self.cert.public_bytes(serialization.Encoding.DER)).hexdigest()
+        status,records=sec.SecPKCS12Import(NSData.dataWithBytes_length_(raw,len(raw)),{
+            sec.kSecImportExportPassphrase:self.pin,sec.kSecImportToMemoryOnly:True},None)
+        self.assertEqual(status,0)
+        identities=[item[sec.kSecImportItemIdentity] for item in records]
+        signer=select_identity(sec,identities,fingerprint)
+        with tempfile.TemporaryDirectory() as temp:
+            target=Path(temp)/'memory-signed.pdf'
+            with patch('mac_identity.selected_signer',return_value=signer):
+                signatures.sign_pdf(self.source,target,{'identity_sha256':fingerprint})
+            report=self.report(target)
+            self.assertTrue(report['all_integrity_ok'])
+            self.assertTrue(report['all_chains_trusted'])
+            self.assertTrue(report['all_cover_current_file'])
+
     def test_real_signature_trusted_explicit_root_and_original_preserved(self):
         report=self.report()
         self.assertEqual(self.source.read_bytes(), self.original)

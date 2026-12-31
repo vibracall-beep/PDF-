@@ -28,6 +28,7 @@ CROSS_WORKFLOW = '.github/workflows/portable-compatibility.yml'
 SOURCE_NAMES = ('PDF-source-macos-26', 'PDF-source-ocr-compatibility-macos-26')
 SOURCE_JOBS = tuple('native-application (' + runner + ')' for runner in evidence.RUNNERS)
 SOURCE_STEPS = evidence.REQUIRED_STEPS + (
+    'Verify the bundled Core ML network and measure available hardware',
     'Assemble relocatable binary distribution',
     'Validate portable app without host dependencies or network',
     'Package and verify binary install and update',

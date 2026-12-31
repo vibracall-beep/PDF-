@@ -30,7 +30,7 @@ SOURCE_CONVERTERS = {"office", "odt", "rtf", "txt", "epub", "csv", "html", "imag
 MULTI_SOURCE = {"merge", "images", "compare", "compare-visual"}
 # Source-bound plans and explicit network requests must go through their own
 # review interface. Adding a PDF operation must never enable it implicitly.
-REVIEW_OPERATIONS = {"content-apply", "ocr-apply", "accessibility-remediate", "dossier", "conversion-audit"}
+REVIEW_OPERATIONS = {"properties-inspect", "properties-edit", "visual-copy", "blank", "content-apply", "ocr-apply", "accessibility-remediate", "dossier", "conversion-audit"}
 WORKFLOW_PDF_OPERATIONS = {
     "digital-sign", "merge", "compress", "office", "text", "edit", "image", "shape", "images",
     "signature", "watermark", "rotate", "html", "unlock", "protect", "organize", "pdfa", "repair",
@@ -58,6 +58,13 @@ def validate_steps(steps, tools, pdf_operations, *, batch=False):
             raise ValueError(f"{operation}: esta operação não possui um contrato aprovado para fluxos.")
         if not isinstance(step.get("options", {}), dict):
             raise ValueError(f"As opções da etapa {index + 1} devem ser um objeto JSON.")
+        if operation == "pdfa":
+            if index != len(steps)-1:
+                raise ValueError("A conversão PDF/A deve ser a última etapa para manter a validação do arquivo.")
+            if step.get("options",{}).get("archive_profile","2b") not in ("1b","2b","3b"):
+                raise ValueError("Perfil de arquivamento inválido.")
+        if operation == "digital-sign" and "identity_sha256" in step.get("options", {}):
+            raise ValueError("Escolha a identidade no painel de assinatura de cada documento.")
         if index < len(steps) - 1 and operation == "digital-sign":
             raise ValueError("A assinatura digital deve ser a última etapa; modificações posteriores invalidam a assinatura.")
         if index < len(steps) - 1 and operation not in pdf_operations:

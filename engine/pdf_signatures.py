@@ -176,17 +176,21 @@ def _timestamper(url):
 def sign_pdf(input_path, output_path, options):
     from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
     from pyhanko.sign import fields, signers
-    certificate = _text(options, 'certificate', limit=4096)
-    if not certificate:
-        raise ValueError('Selecione seu certificado PKCS#12 (.p12 ou .pfx).')
-    pin = _text(options, 'certificate_password', limit=4096)
-    try:
-        signer = signers.SimpleSigner.load_pkcs12_data(
-            _bounded_file(certificate), other_certs=[], passphrase=pin.encode('utf-8') if pin else None)
-    except (ValueError, TypeError, AttributeError):
-        raise ValueError('Não foi possível abrir o PKCS#12. Confira o PIN e se contém certificado e chave privada.') from None
-    finally:
-        pin = ''
+    if 'identity_sha256' in options:
+        from mac_identity import selected_signer
+        signer=selected_signer(options)
+    else:
+        certificate = _text(options, 'certificate', limit=4096)
+        if not certificate:
+            raise ValueError('Selecione seu certificado PKCS#12 (.p12 ou .pfx).')
+        pin = _text(options, 'certificate_password', limit=4096)
+        try:
+            signer = signers.SimpleSigner.load_pkcs12_data(
+                _bounded_file(certificate), other_certs=[], passphrase=pin.encode('utf-8') if pin else None)
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('Não foi possível abrir o PKCS#12. Confira o PIN e se contém certificado e chave privada.') from None
+        finally:
+            pin = ''
     now = dt.datetime.now(dt.timezone.utc)
     cert = _certificate_summary(signer.signing_cert, now)
     if cert['expired'] or cert['not_yet_valid']:

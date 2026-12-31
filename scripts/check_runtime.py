@@ -94,6 +94,18 @@ def main():
     for location in (sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix, sys.executable):
         if not Path(location).resolve().is_relative_to(runtime):
             raise RuntimeError('Python retained an external runtime location: ' + str(location))
+    # Load the native bridge under the same dependency isolation as the
+    # document engine. Never query a user's certificates in a self-test.
+    import Security
+    import Foundation
+    import objc
+    for module in (Security, Foundation, objc):
+        if not Path(module.__file__).resolve().is_relative_to(runtime):
+            raise RuntimeError('The signing bridge escaped the portable runtime.')
+    for function in ('SecItemCopyMatching','SecIdentityCopyPrivateKey','SecIdentityCopyCertificate',
+                     'SecKeyCreateSignature','SecKeyIsAlgorithmSupported'):
+        if not callable(getattr(Security,function,None)):
+            raise RuntimeError('Unavailable macOS identity interface: '+function)
     trust_paths = ssl.get_default_verify_paths()
     for location in (trust_paths.cafile, trust_paths.capath):
         if not location or not Path(location).resolve().is_relative_to(runtime):

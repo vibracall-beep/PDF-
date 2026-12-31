@@ -25,6 +25,17 @@ class ArchiveSafety(unittest.TestCase):
             pdf.save(self.source)
         self.preserved = self.source.read_bytes()
 
+    def test_no_downstream_edits_can_invalidate_a_verified_workflow_archive(self):
+        from workflow_batch import validate_steps
+        for steps in ([dict(operation='pdfa'),dict(operation='rotate')],
+                      [dict(operation='pdfa',options=dict(archive_profile='wrong'))]):
+            for batch in (True,False):
+                with self.assertRaises(ValueError):
+                    validate_steps(steps,pdf_engine.TOOLS,pdf_engine.PDF_OPERATIONS,batch=batch)
+        for profile in ('1b','2b','3b'):
+            validate_steps([dict(operation='pdfa',options=dict(archive_profile=profile))],
+                           pdf_engine.TOOLS,pdf_engine.PDF_OPERATIONS)
+
     def tearDown(self):
         self.assertEqual(self.source.read_bytes(),self.preserved)
         self.assertFalse(any(item.name.startswith('.pdf-output-') for item in self.root.iterdir()))

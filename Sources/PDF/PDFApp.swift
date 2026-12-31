@@ -95,7 +95,9 @@ let tools: [Tool] = [
     .init(id:"dossier", name:"Conjunto de documentos", icon:"list.bullet.rectangle", detail:"Reúna PDFs com índice navegável e marcadores.", category:"Produção"),
     .init(id:"stamp", name:"Carimbo personalizado", icon:"checkmark.seal", detail:"Insira carimbos de revisão e identificação.", category:"Produção"),
     .init(id:"measure", name:"Medir com escala", icon:"ruler", detail:"Calcule distâncias, perímetros e áreas com escala definida.", category:"Produção"),
-    .init(id:"automation", name:"Automação do Mac", icon:"gearshape.2", detail:"Execute fluxos em pastas monitoradas e use os Serviços do Finder.", category:"Automatizar")
+    .init(id:"automation", name:"Automação do Mac", icon:"gearshape.2", detail:"Execute fluxos em pastas monitoradas e use os Serviços do Finder.", category:"Automatizar"),
+    .init(id:"blank", name:"Novo PDF em branco", icon:"doc.badge.plus", detail:"Defina o papel, a orientação e a quantidade de páginas.", category:"Editar"),
+    .init(id:"properties", name:"Propriedades e privacidade", icon:"doc.text.magnifyingglass", detail:"Revise metadados, anexos e texto oculto ou crie uma cópia visual.", category:"Editar")
 ]
 
 @main enum PDFEntryPoint {
@@ -319,6 +321,7 @@ struct ContentView: View {
     @State private var selected:Tool?
     @State private var intelligenceMode = "summary"
     @State private var verificationMode = "verify"
+    @State private var libraryCommand: String?
     @State private var productionMode: ProductionMode = .preflight
     @State private var showPalette = false
     @State private var pendingCommand: String?
@@ -353,6 +356,9 @@ struct ContentView: View {
                 .animation(preferences.animation(reduceMotion:reduceMotion),value:model.section)
         }
         .tint(tint).applicationColorScheme(preferences.preferredScheme)
+        .sheet(item: $model.documentPanel) { panel in
+            DocumentPropertiesView(panel: panel).environmentObject(model).applicationAppearance(applicationAppearance)
+        }
         .sheet(item:$selected) { ToolConfigurationView(tool:$0).environmentObject(model).environmentObject(preferences).applicationAppearance(applicationAppearance) }
         .sheet(isPresented:$showCustomization) { CustomizationView().environmentObject(model).environmentObject(preferences).applicationAppearance(applicationAppearance) }
         .sheet(isPresented:$showRecovery) { RecoveryDocumentsView().environmentObject(model).environmentObject(preferences).applicationAppearance(applicationAppearance) }
@@ -437,7 +443,7 @@ struct ContentView: View {
         case "Verificação": VerificationView(initialMode:verificationMode).id(verificationMode)
         case "Editor avançado": AdvancedContentEditorView()
         case "Revisão OCR": OCRReviewView()
-        case "Biblioteca": DocumentLibraryView()
+        case "Biblioteca": DocumentLibraryView(command: $libraryCommand)
         case "Acessibilidade": AccessibilityRemediationView()
         case "Solicitar assinaturas": SignatureRequestView()
         case "Produção": ProductionToolsView(initialMode:productionMode).id(productionMode)
@@ -551,9 +557,13 @@ struct ContentView: View {
     func navigate(to section:String) { if section == "Início" || section == "Favoritos" { clearToolFilters() }; model.section = section }
     func activate(_ tool:Tool) {
         switch tool.id {
+        case "blank": model.documentPanel = .blank
+        case "properties": model.documentPanel = .properties
         case "content-editor": model.section = "Editor avançado"
         case "ocr-review": model.section = "Revisão OCR"
-        case "library", "document-history", "collection-research", "sync-library": model.section = "Biblioteca"
+        case "library", "document-history", "collection-research", "sync-library":
+            libraryCommand = tool.id
+            model.section = "Biblioteca"
         case "accessibility-edit": model.section = "Acessibilidade"
         case "signature-request": model.section = "Solicitar assinaturas"
         case "print-preflight", "print-prepare", "pdfx", "bates", "dossier", "stamp", "measure", "conversion-audit":

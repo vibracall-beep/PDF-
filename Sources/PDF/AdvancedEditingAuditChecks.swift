@@ -13,6 +13,17 @@ enum AdvancedEditingAuditChecks {
         }
         func rejects(_ action: () throws -> Void) -> Bool { do { try action(); return false } catch { return true } }
         let hash = String(repeating: "a", count: 64)
+        let properties = PrivateFileSummary(version: 1, source_sha256: hash,
+            fields: ["title": "Título", "author": "", "subject": "", "keywords": ""],
+            pages: 2, attachments: 1, links: 0, annotations: 1, forms: 0, signatures: 0,
+            invisible_runs: 1, pending_redactions: 1, hidden_annotations: 0, revisions: 1,
+            script_tree: false, actions: false, layers: false, xmp: false, encrypted: false)
+        let checked = try JSONDecoder().decode(PrivateFileSummary.self, from: JSONEncoder().encode(properties))
+        try checked.validate()
+        try require(!checked.permitsVisualCopy, "uma marcação pendente permitiu a cópia visual")
+        var damaged = checked
+        damaged.fields.removeValue(forKey: "author")
+        try require(rejects { try damaged.validate() }, "a ausência de uma propriedade apagaria dados sem revisão")
         let page = ContentPageDescriptor(page: 1, width: 200, height: 300, rotation: 0)
         let box = [20.0, 30, 70, 50]
         try require(page.displayRect(box) == CGRect(x: 20, y: 30, width: 50, height: 20), "a página sem rotação deslocou o objeto")

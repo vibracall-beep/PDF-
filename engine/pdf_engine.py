@@ -50,13 +50,15 @@ TOOLS = {
     'compare':'Comparar texto', 'compare-visual':'Comparar visualmente',
     'redact':'Remover conteúdo', 'crop':'Recortar PDF', 'forms':'Inspecionar formulários',
     'form-create':'Criar formulários', 'form-fill':'Preencher formulários', 'form-detect':'Detectar campos',
+    'blank':'Novo PDF em branco', 'properties-inspect':'Propriedades e privacidade',
+    'properties-edit':'Editar propriedades', 'visual-copy':'Gerar cópia visual',
     'layout-extract':'Extrair blocos de layout', 'translate-layout':'Aplicar tradução ao layout',
     'digital-sign':'Assinatura digital', 'verify-signatures':'Verificar assinaturas', 'validate-pdfa':'Validar PDF/A', 'validate-pdfua':'Validar PDF/UA',
     'markdown':'PDF para Markdown', 'workflow':'Executar fluxo', 'ocr-page':'Reconhecer imagem de página'
 }
 ALIASES = {'edit_text':'edit', 'form_create':'form-create', 'form_fill':'form-fill', 'compare_visual':'compare-visual','delete_pages':'delete-pages','extract_pages':'extract-pages','delete':'delete-pages','extract':'extract-pages'}
 PDF_OPERATIONS = {'digital-sign','merge','compress','office','text','edit','image','shape','images','signature','watermark','rotate','html','unlock','protect','organize','pdfa','repair','numbers','ocr','redact','crop','form-create','form-fill','translate-layout','odt','rtf','txt','epub','csv','flatten','delete-pages','extract-pages'}
-PDF_OPERATIONS.update({'content-apply','ocr-apply','print-prepare','pdfx','bates','stamp','dossier','accessibility-remediate'})
+PDF_OPERATIONS.update({'properties-edit','visual-copy','content-apply','ocr-apply','print-prepare','pdfx','bates','stamp','dossier','accessibility-remediate'})
 MULTI_INPUT = {'merge','images','compare','compare-visual','organize','dossier','conversion-audit'}
 DIRECTORY_OUTPUT = {'split','jpg','png','conversion-audit'}
 
@@ -373,8 +375,10 @@ def run(operation, inputs, output, options=None):
     if operation not in TOOLS: raise ValueError('Operação desconhecida: '+str(operation))
     if inputs is None or isinstance(inputs,(str,Path)): raise ValueError('As entradas devem ser uma lista de arquivos.')
     inputs = [str(path) for path in inputs]
-    if not inputs: raise ValueError('Selecione ao menos um arquivo.')
-    if operation not in MULTI_INPUT | {'workflow'} and len(inputs) != 1:
+    if operation=='blank':
+        if inputs: raise ValueError('Crie o documento em branco sem arquivos de origem.')
+    elif not inputs: raise ValueError('Selecione ao menos um arquivo.')
+    if operation!='blank' and operation not in MULTI_INPUT | {'workflow'} and len(inputs) != 1:
         raise ValueError('Esta operação aceita um arquivo por vez.')
     if operation in ('compare','compare-visual') and len(inputs) != 2:
         raise ValueError('Selecione dois PDFs para comparar.')
@@ -398,6 +402,12 @@ def run(operation, inputs, output, options=None):
 
 
 def _execute(operation, inputs, output, options):
+    if operation=='blank':
+        from document_properties import blank
+        return blank(output,options)
+    if operation in ('properties-inspect','properties-edit','visual-copy'):
+        from document_properties import properties
+        return properties(operation,inputs[0],output,options)
     if operation in ('layout-extract','translate-layout'):
         # Hash and parse the same bounded immutable byte snapshot. Reopening a
         # mutable path after hashing could otherwise bind the plan to one PDF

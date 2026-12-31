@@ -58,7 +58,25 @@ struct DocumentLibraryView: View {
     @State private var title = ""
     @State private var collection = ""
     @State private var tags = ""
-    init(directory: URL? = nil) { _library = StateObject(wrappedValue: DocumentLibraryController(directory: directory)) }
+    @Binding private var command: String?
+    @State private var showHistoryFirst = false
+    @State private var showSearchFirst = false
+    @FocusState private var questionFocused: Bool
+    init(directory: URL? = nil, command: Binding<String?> = .constant(nil)) {
+        _library = StateObject(wrappedValue: DocumentLibraryController(directory: directory))
+        _command = command
+    }
+    private func applyCommand(_ request: String?) {
+        guard let request else { return }
+        showHistoryFirst = request == "document-history"
+        showSearchFirst = request == "collection-research"
+        if request == "sync-library" { showSync = true }
+        if showSearchFirst {
+            if selected.isEmpty { searchSelectedOnly = false }
+            DispatchQueue.main.async { questionFocused = true }
+        }
+        command = nil
+    }
     private var documents: [LibraryDocument] { library.catalog?.documents ?? [] }
     private var displayed: [LibraryDocument] { filter.apply(documents) }
     private var collectionOptions: [String] {
@@ -81,9 +99,14 @@ struct DocumentLibraryView: View {
                 }.padding(18).frame(minWidth: 290, idealWidth: 370)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
+                        if showSearchFirst { retrievalPanel }
                         if let document = single { detail(document) }
+                        else if showHistoryFirst {
+                            ContentUnavailableView("Histórico de versões", systemImage: "clock.arrow.circlepath",
+                                description: Text("Selecione um PDF na lista para comparar ou restaurar suas versões."))
+                        }
                         else { ContentUnavailableView("Sua coleção de PDFs", systemImage: "books.vertical", description: Text("Selecione um documento para consultar versões ou vários para pesquisar nas fontes.")) }
-                        retrievalPanel
+                        if !showSearchFirst { retrievalPanel }
                     }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(minWidth: 330)
             }
@@ -96,6 +119,7 @@ struct DocumentLibraryView: View {
             }.padding(12)
         }
         .task { if library.catalog == nil { library.load() } }
+        .onChange(of: command, initial: true) { _, request in applyCommand(request) }
         .onDisappear {
             if !library.openingReader { library.cancel() }
             passwords = [:]; library.result = nil; library.answer = nil; library.comparison = nil
@@ -298,7 +322,7 @@ struct DocumentLibraryView: View {
             Label("Consultar documentos", systemImage: "text.magnifyingglass").font(.title3.bold())
             Text("Busca local em português, com trechos, página e impressão digital da versão. O texto extraído e as senhas permanecem apenas na memória durante a consulta.")
                 .font(.callout).foregroundStyle(.secondary)
-            TextField("Ex.: prazo de pagamento e reajuste do contrato", text: $question).textFieldStyle(.roundedBorder).onSubmit(search)
+            TextField("Ex.: prazo de pagamento e reajuste do contrato", text: $question).textFieldStyle(.roundedBorder).focused($questionFocused).onSubmit(search)
             Toggle("Consultar somente documentos selecionados", isOn: $searchSelectedOnly)
             Toggle("Usar NaturalLanguage instalado para ordenar os trechos", isOn: $useEmbeddings)
             if documents.contains(where: { $0.current.encrypted && (!searchSelectedOnly || selected.contains($0.id)) }) {

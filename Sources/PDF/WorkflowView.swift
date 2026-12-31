@@ -89,6 +89,9 @@ private struct WorkflowStage: Identifiable, Codable {
     var opacity = 1.0
     var position = "bottom-center"
     var language = "por+eng"
+    // Legacy stages implicitly requested the PDF/A-2b conversion.
+    static let archiveProfiles = ["1b", "2b", "3b"]
+    var archiveProfile = "2b"
     var dpi = 144.0
     var exportMode = "editable"
     var transparent = false
@@ -104,7 +107,7 @@ private struct WorkflowStage: Identifiable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, operation, pages, text, degrees, fontSize, margin, opacity, position, language, dpi, exportMode, transparent, tableDetection
-        case source, ocrLanguage, ocrDPI, minConfidence, ocrDeskew
+        case source, ocrLanguage, ocrDPI, minConfidence, ocrDeskew, archiveProfile
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -118,6 +121,7 @@ private struct WorkflowStage: Identifiable, Codable {
         opacity = try values.decodeIfPresent(Double.self, forKey: .opacity) ?? opacity
         position = try values.decodeIfPresent(String.self, forKey: .position) ?? position
         language = try values.decodeIfPresent(String.self, forKey: .language) ?? language
+        archiveProfile = try values.decodeIfPresent(String.self, forKey: .archiveProfile) ?? archiveProfile
         dpi = try values.decodeIfPresent(Double.self, forKey: .dpi) ?? dpi
         exportMode = try values.decodeIfPresent(String.self, forKey: .exportMode) ?? exportMode
         transparent = try values.decodeIfPresent(Bool.self, forKey: .transparent) ?? false
@@ -149,6 +153,7 @@ private struct WorkflowStage: Identifiable, Codable {
         if operation == .rotate { result["degrees"] = degrees }
         if operation == .crop { result["margin"] = margin }
         if operation == .ocr || operation == .pdfa { result["language"] = language }
+        if operation == .pdfa { result["archive_profile"] = archiveProfile }
         if operation == .jpg || operation == .png { result["dpi"] = dpi; result["mode"] = "pages" }
         if operation == .png { result["alpha"] = transparent }
         if operation == .powerpoint { result["mode"] = exportMode }
@@ -182,6 +187,7 @@ private struct WorkflowStage: Identifiable, Codable {
             }
         }
         if !dpi.isFinite || !(36...600).contains(dpi) { return "A resolução deve ficar entre 36 e 600 DPI." }
+        if !Self.archiveProfiles.contains(archiveProfile) { return "Escolha PDF/A-1b, PDF/A-2b ou PDF/A-3b." }
         if !["editable", "image"].contains(exportMode) { return "Escolha uma apresentação editável ou como imagens." }
         if !["ruled", "aligned"].contains(tableDetection) { return "Escolha um modo válido de reconhecimento de tabelas." }
         if !["vector", "ocr", "auto"].contains(source) { return "Escolha uma origem válida: texto vetorial, OCR ou automática." }
@@ -733,6 +739,15 @@ private struct WorkflowStageEditor: View {
                 Text("O recorte altera a área visível, sem apagar o conteúdo oculto.").font(.caption).foregroundStyle(.secondary)
             }
         }
+        if stage.operation == .pdfa {
+            Picker("Perfil de arquivamento", selection: $stage.archiveProfile) {
+                ForEach(WorkflowStage.archiveProfiles, id: \.self) { profile in
+                    Text("PDF/A-" + profile).tag(profile)
+                }
+            }.frame(maxWidth: 350)
+            Text("Coloque esta etapa no fim do fluxo. O veraPDF verifica cada cópia antes de salvá-la.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
         if stage.operation == .ocr || stage.operation == .pdfa {
             Picker("Idioma", selection: $stage.language) {
                 Text("Português + inglês").tag("por+eng"); Text("Português").tag("por"); Text("Inglês").tag("eng")
@@ -873,7 +888,49 @@ private enum WorkflowDependencies {
 /// Exercises the same typed configuration, storage and request builder used by
 /// the editor. These checks do not execute user workflows or use real secrets.
 @MainActor enum WorkflowAuditChecks {
+    private static func checkArchiveProfiles() throws {
+        for version in [1, 2] {
+            let previous: [String: Any] = [
+                "id": UUID().uuidString, "name": "Preservação", "version": version,
+                "stages": [["operation": "pdfa", "language": "por"]]
+            ]
+            let bytes = try JSONSerialization.data(withJSONObject: previous)
+            let old = try JSONDecoder().decode(WorkflowPreset.self, from: bytes)
+            guard old.validation == nil, let stage = old.stages.first,
+                  stage.options["archive_profile"] as? String == "2b",
+                  stage.options["language"] as? String == "por" else {
+                throw WorkflowError.invalid("Uma configuração anterior perdeu o perfil PDF/A ou o idioma.")
+            }
+        }
+        for profile in ["1b", "2b", "3b"] {
+            var preset = WorkflowPreset()
+            preset.stages = [.init(operation: .numbers), .init(operation: .pdfa)]
+            preset.stages[1].archiveProfile = profile
+            preset.stages[1].language = "spa"
+            let data = try WorkflowLibrary.encode(preset)
+            let restored = try JSONDecoder().decode(WorkflowPreset.self, from: data)
+            let single = try WorkflowRequest.make(preset: restored, sourcePassword: "", destinationPassword: "")
+            let batch = try WorkflowRequest.make(preset: restored, sourcePasswords: ["", ""], destinationPassword: "")
+            let item = AutomationWorkflow(id: restored.id, name: restored.name, data: data)
+            let watched = try AutomationWorkflowBridge.options(item)
+            for request in [single, batch, watched] {
+                guard let steps = request["steps"] as? [[String: Any]], steps.count == 2,
+                      let first = steps[0]["options"] as? [String: Any], first["archive_profile"] == nil,
+                      let last = steps[1]["options"] as? [String: Any],
+                      last["archive_profile"] as? String == profile, last["language"] as? String == "spa" else {
+                    throw WorkflowError.invalid("O fluxo não preservou o perfil PDF/A e o idioma na etapa final.")
+                }
+            }
+        }
+        var invalid = WorkflowStage(operation: .pdfa)
+        invalid.archiveProfile = "unknown"
+        guard invalid.validation != nil, WorkflowStage(operation: .ocr).options["archive_profile"] == nil else {
+            throw WorkflowError.invalid("O fluxo aceitou um perfil desconhecido ou alterou uma etapa apenas de OCR.")
+        }
+    }
+
     static func run(in root: URL) throws {
+        try checkArchiveProfiles()
         func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
             guard condition() else { throw NSError(domain: "PDF.WorkflowAudit", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
         }
@@ -923,7 +980,7 @@ private enum WorkflowDependencies {
             legacyStages[index].removeValue(forKey: "exportMode")
             legacyStages[index].removeValue(forKey: "transparent")
             legacyStages[index].removeValue(forKey: "tableDetection")
-            for key in ["source", "ocrLanguage", "ocrDPI", "minConfidence", "ocrDeskew"] { legacyStages[index].removeValue(forKey: key) }
+            for key in ["source", "ocrLanguage", "ocrDPI", "minConfidence", "ocrDeskew", "archiveProfile"] { legacyStages[index].removeValue(forKey: key) }
         }
         legacyObject["stages"] = legacyStages
         let legacy = try JSONDecoder().decode(WorkflowPreset.self, from: JSONSerialization.data(withJSONObject: legacyObject))

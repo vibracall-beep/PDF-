@@ -44,6 +44,9 @@ struct PDFMenuCommands:Commands {
                 Button(actionTitle("action:show-workspace",fallback:"Mostrar espaço de trabalho")) {
                     sceneCoordinator.requestPresentation(reason:.showWorkspace)
                 }.configuredShortcut("action:show-workspace",store:shortcutStore).accessibilityIdentifier("pdf.workspace.show")
+                Button("Novo PDF em branco…") {
+                    sceneCoordinator.requestPresentation(reason: .showWorkspace, action: { model.documentPanel = .blank })
+                }.disabled(model.busy).accessibilityIdentifier("pdf.document.newBlank")
                 Button(actionTitle("action:open",fallback:"Abrir PDF…")) {
                     sceneCoordinator.requestPresentation(reason:.openDocument,action:{ model.open() })
                 }.configuredShortcut("action:open",store:shortcutStore)
@@ -66,6 +69,10 @@ struct PDFMenuCommands:Commands {
                 Button(actionTitle("action:print",fallback:"Imprimir…")) { model.printDocument() }.configuredShortcut("action:print",store:shortcutStore).disabled(model.document == nil)
             }
             CommandMenu("Documento") {
+                Button("Propriedades e privacidade…") {
+                    sceneCoordinator.requestPresentation(reason: .showWorkspace, action: { model.documentPanel = .properties })
+                }.disabled(model.busy).accessibilityIdentifier("pdf.document.properties")
+                Divider()
                 ForEach(PDFMenuLayout.documentCommands(shortcutStore.menu,hidden:false)) { command in documentButton(command) }
                 let hidden = PDFMenuLayout.documentCommands(shortcutStore.menu,hidden:true)
                 if !hidden.isEmpty {

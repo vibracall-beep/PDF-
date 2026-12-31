@@ -1,6 +1,37 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
+import Security
+import CryptoKit
+
+private struct SigningChoice: Identifiable, Sendable {
+    let id: String
+    let title: String
+
+    static func localIdentities() throws -> [SigningChoice] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassIdentity, kSecReturnRef as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+        var response: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &response)
+        guard status == errSecSuccess, let identities = response as? [SecIdentity] else {
+            throw AdvancedDocumentValidation.failure("Não foi possível listar identidades locais. Confira o Acesso às Chaves.")
+        }
+        var choices: [SigningChoice] = []
+        var seen = Set<String>()
+        for identity in identities {
+            var value: SecCertificate?
+            guard SecIdentityCopyCertificate(identity, &value) == errSecSuccess, let cert = value else { continue }
+            let digest = SHA256.hash(data: SecCertificateCopyData(cert) as Data).map { String(format: "%02x", $0) }.joined()
+            if seen.insert(digest).inserted {
+                let name = SecCertificateCopySubjectSummary(cert) as String? ?? "Certificado"
+                choices.append(SigningChoice(id: digest, title: name + " · " + String(digest.prefix(12))))
+            }
+        }
+        return choices.sorted { $0.title < $1.title }
+    }
+}
 
 private struct VerificationContext: Equatable {
     let mode: String
@@ -24,6 +55,10 @@ struct VerificationView: View {
     @State private var source: URL?
     @State private var certificate: URL?
     @State private var certificatePIN = ""
+    @State private var useKeychain = false
+    @State private var identityID = ""
+    @State private var identities: [SigningChoice] = []
+    @State private var loadingIdentities = false
     @State private var roots: [URL] = []
     @State private var reason = ""
     @State private var location = ""
@@ -112,7 +147,7 @@ struct VerificationView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button(mode == "sign" ? "Salvar cópia assinada…" : "Validar e salvar relatório…") { perform() }
-                        .buttonStyle(.borderedProminent).disabled(source == nil || (mode == "sign" && certificate == nil))
+                        .buttonStyle(.borderedProminent).disabled(source == nil || (mode == "sign" && (useKeychain ? identityID.isEmpty : certificate == nil)))
                 }
             }.padding(20)
         }
@@ -155,17 +190,49 @@ struct VerificationView: View {
             Text("Seu certificado local").font(.headline)
             Text("Assinatura criptográfica PAdES com SHA-256. Usa um novo campo invisível e preserva os bytes das revisões anteriores. Adicione uma marca visual antes de assinar, se desejar.")
                 .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Text(certificate?.lastPathComponent ?? "PKCS#12 · .p12 ou .pfx").lineLimit(1)
-                Spacer()
-                Button("Escolher certificado…") { selectCertificate() }
+            Picker("Origem do certificado", selection: $useKeychain) {
+                Text("Arquivo PKCS#12").tag(false)
+                Text("Acesso às Chaves").tag(true)
+            }.pickerStyle(.segmented).onChange(of: useKeychain) { _, _ in
+                certificatePIN = ""; identityID = ""; error = ""; signedURL = nil
             }
-            LabeledContent("PIN ou senha do certificado") {
-                SecureField("PIN ou senha", text: $certificatePIN).textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("PIN ou senha do certificado")
+            if useKeychain {
+                Button("Listar identidades deste Mac") {
+                    identityID = ""; identities = []; loadingIdentities = true; error = ""
+                    Task { @MainActor in
+                        defer { loadingIdentities = false }
+                        do {
+                            identities = try await Task.detached(priority: .userInitiated) {
+                                try SigningChoice.localIdentities()
+                            }.value
+                            if identities.isEmpty { error = "Nenhuma identidade encontrada." }
+                        } catch let failure { error = failure.localizedDescription }
+                    }
+                }.disabled(loadingIdentities).accessibilityIdentifier("pdf.sign.listIdentities")
+                if !identities.isEmpty {
+                    Picker("Identidade", selection: $identityID) {
+                        Text("Escolha seu certificado").tag("")
+                        ForEach(identities) { identity in Text(identity.title).tag(identity.id) }
+                    }
+                    if !identityID.isEmpty {
+                        Text("SHA-256 " + identityID).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
+                Text("O macOS pode pedir autorização para assinar com esta chave. A chave privada não é exportada. A validação da cadeia exige os certificados de confiança adequados.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                HStack {
+                    Text(certificate?.lastPathComponent ?? "PKCS#12 · .p12 ou .pfx").lineLimit(1)
+                    Spacer()
+                    Button("Escolher certificado…") { selectCertificate() }
+                }
+                LabeledContent("PIN ou senha do certificado") {
+                    SecureField("PIN ou senha", text: $certificatePIN).textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("PIN ou senha do certificado")
+                }
+                Text("O PIN segue somente pela entrada privada do processo e não é salvo em configurações ou histórico. A chave privada permanece no certificado local e na memória durante a assinatura.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Text("O PIN segue somente pela entrada privada do processo e não é salvo em configurações ou histórico. A chave privada permanece no certificado local e na memória durante a assinatura.")
-                .font(.caption).foregroundStyle(.secondary)
             LabeledContent("Motivo da assinatura") {
                 TextField("Opcional", text: $reason).textFieldStyle(.roundedBorder)
                     .accessibilityLabel("Motivo da assinatura, opcional")
@@ -325,9 +392,15 @@ struct VerificationView: View {
         let signing = mode == "sign"
         var options: [String: Any] = [:]
         if signing {
-            guard let certificate else { return }
-            options = ["certificate": certificate.path, "certificate_password": certificatePIN,
-                       "reason": reason, "location": location, "field_name": fieldName, "profile": signatureProfile]
+            options = ["reason": reason, "location": location, "field_name": fieldName, "profile": signatureProfile]
+            if useKeychain {
+                guard identities.contains(where: { $0.id == identityID }) else { error = "Escolha a identidade."; return }
+                options["identity_sha256"] = identityID
+            } else {
+                guard let certificate else { return }
+                options["certificate"] = certificate.path
+                options["certificate_password"] = certificatePIN
+            }
             if signatureProfile != "B-B" { options["tsa_url"] = timestampURL.trimmingCharacters(in: .whitespacesAndNewlines) }
             if signatureProfile != "B-B" && timestampURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 error = "Informe o endereço HTTPS da TSA escolhida."; return

@@ -74,6 +74,7 @@ enum ReaderAnnotationStyle {
 
 @MainActor final class Workspace: ObservableObject {
     let toolDrafts = ToolDraftRegistry()
+    @Published var documentPanel: DocumentPanel?
     @Published var document: PDFDocument?
     @Published var url: URL?
     @Published var message = "" {
@@ -1072,7 +1073,7 @@ enum ReaderAnnotationStyle {
         func fail(_ detail:String) { message = detail; completion?(.failure(NSError(domain:"PDF.Engine",code:1,userInfo:[NSLocalizedDescriptionKey:detail]))) }
         guard !preparingForTermination else { fail("O PDF está encerrando as operações em andamento."); return }
         guard !busy else { fail("Aguarde a operação atual terminar ou cancele-a."); return }
-        guard !inputs.isEmpty else { fail("Selecione ao menos um arquivo de entrada."); return }
+        guard (operation == "blank" ? inputs.isEmpty : !inputs.isEmpty) else { fail("A quantidade de arquivos de entrada é inválida."); return }
         guard !FileManager.default.fileExists(atPath:output.path) else { fail("O destino já existe. Escolha um novo nome."); return }
         guard let data = try? JSONSerialization.data(withJSONObject:options) else { fail("As opções da operação são inválidas."); return }
         let resources = Bundle.main.resourceURL ?? URL(fileURLWithPath:FileManager.default.currentDirectoryPath)

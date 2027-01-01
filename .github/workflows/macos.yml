@@ -45,6 +45,12 @@ jobs:
       - name: Verify installer integrity
         id: integrity
         run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+      - name: Verify crop origin and every orthogonal rotation on the production renderer
+        id: raster
+        run: |
+          set -o pipefail
+          xcrun swiftc -parse-as-library -O -swift-version 5 -target arm64-apple-macosx26.0 Sources/PDF/DocumentPageRaster.swift scripts/CheckDocumentPageRaster.swift -o "$RUNNER_TEMP/check-raster"
+          "$RUNNER_TEMP/check-raster" | tee "$RUNNER_TEMP/raster.log"
       - name: Compile native application
         id: compile
         run: |
@@ -111,7 +117,7 @@ jobs:
         id: install
         # Product OCR requires the installed local runtime. Both pre-activation
         # and post-activation checks remain mandatory inside the installer.
-        if: ${{ !cancelled() && steps.integrity.outcome == 'success' && steps.compute.outcome == 'success' && steps.review.outcome == 'success' && steps.compile.outcome == 'success' && steps.window_early.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integrity.outcome == 'success' && steps.raster.outcome == 'success' && steps.compute.outcome == 'success' && steps.review.outcome == 'success' && steps.compile.outcome == 'success' && steps.window_early.outcome == 'success' }}
         env:
           PDF_INSTALL_DIR: ${{ runner.temp }}/pdf-installed
           CG_PDF_VERBOSE: '1'

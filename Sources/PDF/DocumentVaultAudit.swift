@@ -13,6 +13,80 @@ enum DocumentVaultAudit {
         CIDiagnostics.record(message)
     }
 
+    private enum PublicationResult: Sendable, Equatable {
+        case written, cancelled, occupied, unexpectedFailure
+    }
+
+    /// Execute the real publisher on an actor, on the same task that holds
+    /// the observer. Catch expected errors before leaving its dynamic scope.
+    /// Neither an error nor a reference to the observer escapes that scope.
+    private actor PublicationProbe {
+        func export(_ document: VaultDocument, to destination: URL) -> PublicationResult {
+            do {
+                try document.export(to: destination)
+                return .written
+            } catch is CancellationError { return .cancelled }
+            catch VaultFailure.occupied { return .occupied }
+            catch { return .unexpectedFailure }
+        }
+    }
+
+    private static func noStagingFiles(in folder: URL) throws -> Bool {
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        return !names.contains { $0.hasPrefix(".pending-") || ($0.hasPrefix(".pdf-") && $0.hasSuffix(".tmp")) }
+    }
+
+    private static func cancelledExport(_ document: VaultDocument, in folder: URL) async throws -> Bool {
+        phase("cancellation probe setup")
+        try Task.checkCancellation()
+        guard LibraryWriteAudit.observer == nil else { return false }
+        let destination = folder.appendingPathComponent("Cancelado.pdf")
+        let probe = PublicationProbe()
+        let stop: @Sendable (String, URL) throws -> Void = { stage, target in
+            guard stage == "synced", target == destination else { return }
+            DocumentVaultAudit.phase("cancellation checkpoint reached before publication")
+            throw CancellationError()
+        }
+        let result = await LibraryWriteAudit.$observer.withValue(stop) { () async -> PublicationResult in
+            DocumentVaultAudit.phase("cancellation observer installed")
+            let outcome = await probe.export(document, to: destination)
+            DocumentVaultAudit.phase("cancellation export returned")
+            return outcome
+        }
+        phase("cancellation observer restored")
+        try Task.checkCancellation()
+        var metadata = stat()
+        guard result == .cancelled, LibraryWriteAudit.observer == nil,
+              lstat(destination.path, &metadata) != 0, errno == ENOENT else { return false }
+        return try noStagingFiles(in: folder)
+    }
+
+    private static func contestedExport(_ document: VaultDocument, competing: Data, in folder: URL) async throws -> Bool {
+        phase("concurrent publication probe setup")
+        try Task.checkCancellation()
+        guard LibraryWriteAudit.observer == nil, competing != document.data else { return false }
+        let destination = folder.appendingPathComponent("Destino simultâneo.pdf")
+        let probe = PublicationProbe()
+        let compete: @Sendable (String, URL) throws -> Void = { stage, target in
+            guard stage == "synced", target == destination else { return }
+            DocumentVaultAudit.phase("concurrent publication checkpoint reached")
+            // The independent writer does not call the library observer.
+            try NativeOutput.write(competing, to: target)
+            DocumentVaultAudit.phase("competing file published")
+        }
+        let result = await LibraryWriteAudit.$observer.withValue(compete) { () async -> PublicationResult in
+            DocumentVaultAudit.phase("concurrent publication observer installed")
+            let outcome = await probe.export(document, to: destination)
+            DocumentVaultAudit.phase("concurrent publication export returned")
+            return outcome
+        }
+        phase("concurrent publication observer restored")
+        try Task.checkCancellation()
+        guard result == .occupied, LibraryWriteAudit.observer == nil,
+              try Data(contentsOf: destination) == competing else { return false }
+        return try noStagingFiles(in: folder)
+    }
+
     static func run() async throws {
         phase("synthetic fixture setup")
         var count = 0
@@ -125,23 +199,12 @@ enum DocumentVaultAudit {
         try expect(try Data(contentsOf: exported) == b, "A exportação modificou os bytes originais.")
         try expect(rejected { try unlocked.documents[0].export(to: exported) }, "A exportação sobrescreveu um PDF.")
         try expect(rejected { try unlocked.documents[1].export(to: linked) }, "A exportação seguiu um link simbólico.")
-        phase("cancellation and concurrent publication")
-        let cancelled = root.appendingPathComponent("Cancelado.pdf")
-        var stopped = false
-        do {
-            try LibraryWriteAudit.$observer.withValue({ phase, target in
-                if phase == "synced" && target == cancelled { throw CancellationError() }
-            }) { try unlocked.documents[0].export(to: cancelled) }
-        } catch is CancellationError { stopped = true }
-        try expect(stopped && !files.fileExists(atPath: cancelled.path), "O cancelamento publicou a saída.")
-        let racing = root.appendingPathComponent("Destino simultâneo.pdf")
-        let refused = rejected {
-            try LibraryWriteAudit.$observer.withValue({ phase, target in
-                if phase == "synced" && target == racing { try NativeOutput.write(b, to: target) }
-            }) { try unlocked.documents[0].export(to: racing) }
-        }
-        let raceResult = try Data(contentsOf: racing)
-        try expect(refused && raceResult == b, "Uma gravação concorrente foi perdida.")
+        let stopped = try await cancelledExport(unlocked.documents[0], in: root)
+        try expect(stopped, "O cancelamento não foi confirmado ou deixou uma saída.")
+        phase("cancellation and cleanup verified")
+        let preserved = try await contestedExport(unlocked.documents[0], competing: b, in: root)
+        try expect(preserved, "O conflito não foi recusado ou alterou a cópia concorrente.")
+        phase("competing output and cleanup verified")
         phase("new archive version")
         let next = try LocalDocumentVault.create(including: unlocked.documents, adding: [first], password: newPhrase, destination: two)
         try expect(next.identity != unlocked.identity && next.documents.map(\.data) == [a, b, a],

@@ -97,27 +97,12 @@ private enum PrivacyRaster {
                 throw PrivacyFailure.render
             }
         }
-        guard page <= document.numberOfPages, let source = document.page(at: page) else { throw PrivacyFailure.render }
-        let box = source.getBoxRect(.cropBox).standardized.intersection(source.getBoxRect(.mediaBox).standardized)
-        guard box.minX.isFinite, box.minY.isFinite, box.width.isFinite, box.height.isFinite,
-              box.width >= 1, box.height >= 1, max(box.width, box.height) <= 100_000,
-              source.rotationAngle % 90 == 0 else { throw PrivacyFailure.render }
-        let scale = min(4, 2400 / max(box.width, box.height))
-        let rotated = source.rotationAngle % 180 != 0
-        let width = Int(((rotated ? box.height : box.width) * scale).rounded())
-        let height = Int(((rotated ? box.width : box.height) * scale).rounded())
-        let target = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
-        guard min(width, height) >= 4, let space = CGColorSpace(name:CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: width * 4, space: space,
-                                      bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else { throw PrivacyFailure.render }
-        context.setFillColor(red:1,green:1,blue:1,alpha:1)
-        context.fill(target)
-        context.concatenate(source.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: false))
-        context.drawPDFPage(source)
-        try Task.checkCancellation()
-        guard let output = context.makeImage() else { throw PrivacyFailure.render }
-        return output
+        do {
+            let image = try DocumentPageRaster.image(document:document,page:page,scaleLimit:4,longestSide:2400)
+            guard min(image.width,image.height) >= 4 else { throw PrivacyFailure.render }
+            return image
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw PrivacyFailure.render }
     }
 }
 
@@ -379,11 +364,14 @@ enum PrivacyReviewAudit {
         guard let consumer = CGDataConsumer(data: data as CFMutableData),
               let ctx = CGContext(consumer: consumer, mediaBox: &size, nil) else { throw PrivacyFailure.render }
         ctx.beginPDFPage(nil)
-        ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
-        ctx.fill(CGRect(x: 40, y: 120, width: 80, height: 60))
+        ctx.setFillColor(CGColor(gray:0,alpha:1))
+        ctx.beginPath()
+        ctx.addRect(CGRect(x:40,y:120,width:80,height:60))
+        ctx.fillPath()
         ctx.endPDFPage()
         ctx.closePDF()
-        let pdf = data as Data, hash = LibraryFiles.hash(pdf)
+        guard let pdf = data.copy() as? Data, !pdf.isEmpty else { throw PrivacyFailure.render }
+        let hash = LibraryFiles.hash(pdf)
         try NativeOutput.write(pdf, to: source)
         func build(_ changes: [String: Any] = [:], _ item: [String: Any] = [:]) throws -> PrivacyReport {
             var entry: [String: Any] = ["id": "p1-r1", "page": 1, "kind": "cpf", "region": [0.25, 0.25, 0.75, 0.5]]

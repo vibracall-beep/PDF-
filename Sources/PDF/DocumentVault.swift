@@ -64,29 +64,11 @@ struct VaultDocument: Identifiable, Sendable {
         // A page can lazily resolve objects via its parent *during* drawing.
         // ARC may otherwise end the document lifetime after page(at:).
         defer { withExtendedLifetime((doc, provider, data)) {} }
-        guard doc.isUnlocked, doc.numberOfPages == pages,
-              let source = doc.page(at: page) else { throw VaultFailure.unavailablePage }
-        let rect = source.getBoxRect(.cropBox).standardized
-        guard rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite,
-              rect.width >= 1, rect.height >= 1, max(rect.width, rect.height) <= 100_000 else {
-            throw VaultFailure.unavailablePage
-        }
-        let ratio = min(3, 1800 / max(rect.width, rect.height))
-        let rotated = source.rotationAngle % 180 != 0
-        let width = max(1, Int(((rotated ? rect.height : rect.width) * ratio).rounded()))
-        let height = max(1, Int(((rotated ? rect.width : rect.height) * ratio).rounded()))
-        let frame = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
-        guard let image = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-        else { throw VaultFailure.unavailablePage }
-        image.setFillColor(gray: 1, alpha: 1)
-        image.fill(frame)
-        image.concatenate(source.getDrawingTransform(.cropBox, rect: frame, rotate: 0, preserveAspectRatio: true))
-        image.drawPDFPage(source)
-        image.flush()
-        try Task.checkCancellation()
-        guard let output = image.makeImage() else { throw VaultFailure.unavailablePage }
-        return output
+        guard doc.isUnlocked, doc.numberOfPages == pages else { throw VaultFailure.unavailablePage }
+        do {
+            return try DocumentPageRaster.image(document:doc,page:page,scaleLimit:3,longestSide:1800)
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw VaultFailure.unavailablePage }
     }
 
     func export(to url: URL) throws {

@@ -88,7 +88,14 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaises(ValueError):installer.verify(output,self.sha,self.script.read_bytes())
 
     def test_full_original_shell_parses_with_the_standalone_launcher(self):
+        from test_manager_graphic import make_package
         self.script=Path(__file__).resolve().parents[1]/'scripts/install-binary.sh'
+        # Arbitrary bytes no longer contain the required signed manager.
+        with self.assertRaises((ValueError, installer.tarfile.ReadError)):
+            self.build()
+        self.assertFalse(self.zip.exists())
+        self.package=make_package(self.root,self.script)
+        self.sha=installer.file_digest(self.package)
         self.build()
         with zipfile.ZipFile(self.zip) as z: data=z.read('PDF-Mac/Instalar-PDF.command')
         self.assertTrue(data.endswith(self.script.read_bytes()))

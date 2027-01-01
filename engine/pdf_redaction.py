@@ -599,6 +599,14 @@ def _clean_contents(doc):
         doc.update_stream(xref, sanitize_content(doc.xref_stream(xref)))
 
 
+def _apply_icc_updates(doc, icc_updates):
+    for xref, data in icc_updates.items():
+        doc.update_stream(xref, data, compress=True)
+        # update_stream may replace the filter; stale decoder parameters must
+        # not be applied to the new ordinary Flate/raw representation.
+        doc.xref_set_key(xref, 'DecodeParms', 'null')
+
+
 def prepare(doc):
     """Prepare actual glyph content before computing the selected rectangles."""
     icc_updates = _icc_privacy_plan(doc)
@@ -609,11 +617,7 @@ def prepare(doc):
         removed_icons[index] = [list(annotation.rect) for annotation in page.annots() or []
                                 if doc.xref_get_key(annotation.xref, 'Subtype')[1] in MULTIMEDIA_ANNOTATIONS]
     appearance = _appearance(doc, removed_icons)
-    for xref, data in icc_updates.items():
-        doc.update_stream(xref, data, compress=True)
-        # update_stream may replace the filter; stale decoder parameters must
-        # not be applied to the new ordinary Flate/raw representation.
-        doc.xref_set_key(xref, 'DecodeParms', 'null')
+    _apply_icc_updates(doc, icc_updates)
     for page in doc:
         for annotation in list(page.annots() or []):
             subtype = doc.xref_get_key(annotation.xref, 'Subtype')[1]
@@ -652,6 +656,10 @@ def record_regions(doc, audit, page, rectangles):
 def finish(doc):
     _sanitize_objects(doc, final=True)
     _clean_contents(doc)
+    # Removing pixels from a scan can make MuPDF embed a new ICC
+    # profile. Sanitize that profile too, after the last rewrite. The
+    # independent read-back still rejects metadata or changed appearance.
+    _apply_icc_updates(doc, _icc_privacy_plan(doc))
 
 
 def verify_saved(path, password, audit):

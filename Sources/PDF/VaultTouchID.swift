@@ -152,7 +152,7 @@ enum VaultTouchID {
         guard LibraryFiles.validHash(identity) else { throw VaultFailure.keychain }
         try Task.checkCancellation()
         let record = try load(identity)
-        return try await withTouch(reason: "Abra o cofre de PDFs neste Mac.") { context -> Void in
+        return try await withTouch(reason: "Abra o cofre de PDFs neste Mac.") { context -> SymmetricKey in
             try unlock(record, identity: identity, context: context)
         }
     }

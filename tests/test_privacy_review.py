@@ -127,6 +127,51 @@ class PrivacyReviewTests(unittest.TestCase):
                 self.assertEqual(len(page.search_for(self.mail)), 2)
                 self.assertNotIn('111.222.333-44', page.get_text())
 
+    def test_scan_without_text_warns_and_ocr_areas_remove_pixels_and_new_icc_metadata(self):
+        from pdf_redaction import _icc_privacy_plan
+        image_only = self.root/'image.pdf'
+        scanned = self.root/'ocr.pdf'
+        with fitz.open() as picture:
+            page = picture.new_page(width=500, height=360)
+            page.insert_text((40, 86), self.mail)
+            page.insert_text((40, 153), 'Visible')
+            pixmap = page.get_pixmap()
+        with fitz.open() as doc:
+            for rotation in [0, 90, 180, 270]:
+                page = doc.new_page(width=500, height=360)
+                page.insert_image(page.rect, pixmap=pixmap)
+                page.set_rotation(rotation)
+            doc.save(image_only)
+            for page in doc:
+                page.insert_text((40, 86), self.mail, render_mode=3)
+                page.insert_text((40, 153), 'Visible', render_mode=3)
+            rect = list(doc[0].search_for(self.mail)[0])
+            doc.save(scanned)
+        no_text = self.analyze(image_only)
+        self.assertEqual(no_text['without_text'], [1, 2, 3, 4])
+        self.assertEqual(no_text['suggestions'], [])
+        result = self.analyze(scanned)
+        ids = [item['id'] for item in result['suggestions']]
+        self.assertEqual(ids, ['p1-r1', 'p2-r1', 'p3-r1', 'p4-r1'])
+        self.assertEqual(result['without_text'], [])
+        for name, options in [('review', {'privacy_selection': self.approve(result, ids)}),
+                              ('manual', {'rects': [rect]})]:
+            with self.subTest(name=name):
+                output = self.root/(name+'.pdf')
+                run('redact', [scanned], output, options)
+                with fitz.open(output) as doc:
+                    self.assertEqual(_icc_privacy_plan(doc), {})
+                    self.assertEqual(len(doc), 4)
+                    for page in doc:
+                        self.assertNotIn(self.mail, page.get_text())
+                        self.assertEqual(page.rotation, page.number * 90)
+                        page.set_rotation(0)
+                        rendered = page.get_pixmap()
+                        self.assertEqual(rendered.pixel(50, 80), (0, 0, 0))
+                        # Check outside the reviewed box against the original pixels.
+                        start, end = 135 * pixmap.stride, 164 * pixmap.stride
+                        self.assertEqual(rendered.samples[start:end], pixmap.samples[start:end])
+
     def test_changed_metadata_or_page_scope_invalidates_review(self):
         result = self.analyze(pages='2')
         selection = self.approve(result, ['p2-r2'])

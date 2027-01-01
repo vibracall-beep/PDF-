@@ -1,5 +1,11 @@
 # PDF
 
+Aplicativo em português para Apple Silicon com macOS 26 ou posterior. A versão **0.9.0, compilação 9** mantém as 73 ferramentas e o leitor. Inclui processamento adaptável, tradução com idiomas instalados, revisão de valores, conferência de históricos e sincronização manual entre Macs, OCR para iluminação desigual e melhorias em conversões editáveis.
+
+O [guia de instalação e auditoria](docs/VALIDACAO-09.md) identifica o arquivo único `Instalar-PDF-Mac.zip`, o SHA-256, os testes nos dois sistemas e os limites das medições. A versão usa assinatura ad hoc e permanece em rascunho de distribuição.
+
+## Histórico da versão 0.8
+
 Aplicativo nativo em português para Mac Apple Silicon com macOS 26 ou posterior. A versão **0.8.0, compilação 8** tem 73 ferramentas e leitor permanente. Preserva os 71 cartões da base de dezembro, acrescenta **Novo PDF em branco** e **Propriedades e privacidade**, amplia os fluxos PDF/A, inclui leitura por trechos sem IA generativa e corrige controles de acessibilidade.
 
 ## Instalação e resultados da versão 0.8

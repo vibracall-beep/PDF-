@@ -1,6 +1,6 @@
 # Instalação do PDF por comando
 
-**Para a versão 0.8.0, compilação 8, siga o [guia atualizado](VALIDACAO-08.md)**. O arquivo `Instalar-PDF-Mac.zip` contém o programa e o comando de instalação. Os códigos de integridade, o rascunho e os comandos antigos abaixo pertencem à versão anterior.
+**Para a versão 0.9.0, compilação 9, siga o [guia de instalação e auditoria](VALIDACAO-09.md).** O [guia da compilação 8](VALIDACAO-08.md) permanece disponível para consulta. O arquivo `Instalar-PDF-Mac.zip` contém o programa e o comando de instalação. Os códigos de integridade, o rascunho e os comandos antigos abaixo pertencem à versão anterior.
 
 ## Instalação histórica e recuperação
 

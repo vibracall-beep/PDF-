@@ -47,7 +47,7 @@ class HardwareTests(unittest.TestCase):
             with patch.dict(os.environ,{'RUNNER_TEMP':str(root),'GITHUB_ACTIONS':'true'}):
                 for leaf,expected in [('Applications',False),('pdf-installed',True),('pdf-cross-installed',True),
                         ('pdf-binary-installed',True),('PDF instalação job/Aplicativos isolados',False),
-                        ('PDF instalac\u0327a\u0303o job/Aplicativos isolados',False),('pdf-binary-installed extra',False),('other/Aplicativos isolados',False)]:
+                        ('PDF instalac\u0327a\u0303o job-nfd/Aplicativos isolados',False),('pdf-binary-installed extra',False),('other/Aplicativos isolados',False)]:
                     test=root/leaf;test.mkdir(parents=True)
                     for chip,ok in ((host,expected),('Apple M1',False),('Apple M3 Pro',False)):
                         with self.subTest(chip=chip, leaf=leaf):

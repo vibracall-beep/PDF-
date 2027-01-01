@@ -63,6 +63,26 @@ jobs:
         if: ${{ !cancelled() && steps.integrity.outcome == 'success' && steps.compile.outcome == 'success' }}
         run: |
           set -euo pipefail
+          # Validate the release entry point directly as well as the installer.
+          python3 - "$(xcrun swift build -c release --arch arm64 --show-bin-path)/PDF" <<'PYTHON'
+          from pathlib import Path
+          import subprocess, sys, tempfile
+          chip = subprocess.check_output(['/usr/sbin/sysctl','-n','machdep.cpu.brand_string'],text=True).strip()
+          expected = 78 if chip == 'Apple M1 (Virtual)' else 0
+          code = subprocess.run([sys.argv[1],'--machine-check'],timeout=20).returncode
+          if code != expected:
+              raise SystemExit('Unexpected native compatibility decision')
+          if expected == 78:
+              with tempfile.TemporaryDirectory() as work:
+                  pdf = Path(work) / 'Original privado.pdf'
+                  sample = b'%PDF-1.7\n%%EOF\n'
+                  pdf.write_bytes(sample)
+                  for flags in ([],['--open'],['--benchmark','--benchmark-input']):
+                      decision = subprocess.run([sys.argv[1],*flags,pdf],timeout=20)
+                      if decision.returncode != 78 or list(Path(work).iterdir()) != [pdf] or pdf.read_bytes() != sample:
+                          raise SystemExit('The unsupported chip must refuse a user document without changes')
+              print('Direct open, document argument and custom benchmark all refused without modifying the input')
+          PYTHON
           mkdir -m 700 "$RUNNER_TEMP/PDF-window-lifecycle"
           # This diagnostic-only bundle has the exact production Info.plist and
           # installation lease. It is not an approved installation/distribution.

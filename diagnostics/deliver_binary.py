@@ -143,6 +143,37 @@ def select_artifact(artifacts, names, run, job, maximum):
     return item
 
 
+MANAGER_STEPS = (
+    'Verify crop origin and every orthogonal rotation on the production renderer',
+    'Repeat the native preview and vault lifecycle before installation',
+    'Retain the early review log',
+    'Retain accessible document creation and privacy panels',
+    'Inspect toolbar contrast in seven native appearance transitions',
+    'Retain original toolbar frames and contrast readings',
+    'Verify the installed reader on separate 10000-page and sparse 5 GiB fixtures',
+    'Retain reader measurements',
+)
+MANAGER_REPORTS = ('PDF-review-audit-', 'PDF-document-panels-', 'PDF-appearance-', 'PDF-large-')
+
+
+def graphical_evidence(api, origins):
+    """Require each report from its own platform in the same original attempt."""
+    run = origins['source']
+    jobs = validate_run(run, list(origins['sourceJobs'].values()), str(run['id']), run['head_sha'],
+                        api.repository, SOURCE_WORKFLOW, SOURCE_JOBS, SOURCE_STEPS + MANAGER_STEPS)
+    items = inventory(api.json('/actions/runs/' + str(run['id']) + '/artifacts?per_page=100'), 'artifacts')
+    seen = {item['id'] for item in origins['native'] + origins['sourceLifecycleArtifacts'] +
+            [origins['binary'], origins['otherBinary'], origins['sourceArtifact']]}
+    reports = []
+    for runner, name in zip(evidence.RUNNERS, SOURCE_JOBS):
+        for prefix in MANAGER_REPORTS:
+            item = select_artifact(items, (prefix + runner,), run, jobs[name], evidence.MAX_ARTIFACT)
+            require(item['id'] not in seen, 'Repeated graphical audit identity.')
+            seen.add(item['id'])
+            reports.append(item)
+    return reports
+
+
 def collect_origins(api, source_id, commit, expected_sha, cross_id, cross_commit):
     validate_inputs(source_id, commit, expected_sha, cross_id, cross_commit, api.repository)
     source, jobs, artifacts = collect_run(api, source_id, commit, SOURCE_WORKFLOW, SOURCE_JOBS, SOURCE_STEPS)
@@ -329,6 +360,8 @@ def prepare(api, origins, directory):
     elif plan['bytes']>=mac_installer.LIMIT:
         require(proof==dict(mode='separate-files',archiveSHA256=plan['sha256']),
                 'Missing large package proof.')
+    if mac_installer.graphical((binary_dir/'install-binary.sh').read_bytes()):
+        origins = dict(origins, native=origins['native'] + graphical_evidence(api, origins))
     for item in origins['native']:
         target = incoming / (item['name'] + '.zip')
         measured = download_artifact(api, item, target, evidence.MAX_ARTIFACT)

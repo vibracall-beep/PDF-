@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import openpyxl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'engine'))
 import document_analysis
+import analysis_calculations
 from analysis_values import amounts, date_mentions, printed_equation, written_amount
 from pdf_engine import MULTI_INPUT, TOOLS, run
 
@@ -117,6 +119,19 @@ class AnalysisTests(unittest.TestCase):
         run('document-analysis', files, path, dict(format='xlsx', receipt=report['receipt'], query=query))
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         return path
+
+    def dynamic(self, *sources, query=''):
+        report = self.review(*sources, query=query)
+        target = self.root/f'cálculos-{self.serial}.xlsx'
+        run('document-analysis', list(sources), target, dict(format='xlsx-dynamic',
+                                                            receipt=report['receipt'], query=query))
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        return target
+
+    def sheet(self, path, data=False):
+        book = openpyxl.load_workbook(path, data_only=data)
+        self.addCleanup(book.close)
+        return book['Conferência dinâmica']
 
     def tearDown(self):
         self.assertFalse(list(self.root.glob('.pdf-output-*')))
@@ -253,6 +268,146 @@ class AnalysisTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.export([a, b], r, query='Pagamento')
         self.assertFalse(any(self.root.glob('*.xlsx')))
+
+    def test_dynamic_only_opt_in_closed_formulas_cached_cents_and_brl(self):
+        a = self.source('2 x R$ 30,99 = R$ 61,98\n0,50 x 0,01 = 0,01\n'
+                        '10,00 - 1,50 = 8,00\nR$ 0,10 + R$ 0,20 = R$ 0,30')
+        static = openpyxl.load_workbook(self.export([a], self.review(a)))
+        self.addCleanup(static.close)
+        self.assertNotIn('Conferência dinâmica', static.sheetnames)
+        self.assertFalse(any(c.data_type == 'f' for s in static for row in s for c in row))
+        target = self.dynamic(a)
+        sheet = self.sheet(target)
+        self.assertEqual((sheet['D5'].value, sheet['E5'].value, sheet['F5'].value), (61.98, 2, 30.99))
+        for cell in ('D5', 'F5', 'G5', 'H5'):
+            self.assertIn('"R$"', sheet[cell].number_format)
+        self.assertNotIn('"R$"', sheet['E5'].number_format)
+        for row in range(5, 9):
+            self.assertTrue(all(sheet[f'{c}{row}'].data_type == 'f' for c in 'GHI'))
+            self.assertIn('ROUND(E'+str(row)+'*100,0)', sheet[f'G{row}'].value)
+        self.assertEqual([sheet[f'{c}5'].value for c in 'JKL'], [1, 1, 1])
+        self.assertEqual(sheet['M5'].value, '2 x R$ 30,99 = R$ 61,98')
+        cached = self.sheet(target, data=True)
+        self.assertEqual([row for row in cached.iter_rows(min_row=5, min_col=7, max_col=9, values_only=True)],
+                         [(61.98, 0, 'Confere'), (0.01, 0, 'Confere'), (8.50, -0.50, 'Diferença'), (0.30, 0, 'Confere')])
+
+    def test_dynamic_statement_and_two_pdf_origins(self):
+        a = self.source('DRE 2026\nReceita líquida R$ 100,00\nCMV (R$ 60,00)\nLucro bruto R$ 40,01',
+                        'Ativo circulante 120,00\nAtivo não circulante 80,00\nTotal do ativo 200,00')
+        b = self.source('Outra página', 'DRE 2026\nReceita líquida R$ 120,00')
+        target = self.dynamic(a, b)
+        s = self.sheet(target)
+        self.assertEqual((s['E5'].value, s['F5'].value, s['D5'].value), (100, -60, 40.01))
+        self.assertIn('-ABS(', s['G5'].value)
+        self.assertIn('PDF 1 · página 1 · linha 2', s['N5'].value)
+        self.assertIn('PDF 1 · página 1 · linha 3', s['O5'].value)
+        self.assertEqual(s['A7'].value, 'Entre documentos')
+        self.assertEqual((s['J7'].value, s['K7'].value, s['L7'].value), (2, 2, 2))
+        self.assertIn('PDF 1 · página 1 · linha 2', s['N7'].value)
+        cached = self.sheet(target, data=True)
+        self.assertEqual([cached[f'H{i}'].value for i in range(5, 8)], [0.01, 0, 20])
+
+    def test_dynamic_no_guesses_no_precision_loss_or_false_currency(self):
+        a = self.source('A 10,00\nB 5,00\nTotal 15,00',
+                        'Extrato bancário\nSaldo inicial 150,00\n13/04 Tarifa 2,00 148,00\n14/04 PIX enviado 1,00 D 147,00',
+                        'R$ 123.456.789.123.456,78 (dez reais)\n999999999999 x 999999999999 = 1,00',
+                        'Receita líquida 1.000,00\nCMV 10,00\nCMV 20,00\nLucro bruto 970,00')
+        s = self.sheet(self.dynamic(a))
+        self.assertEqual(s.max_row, 9)
+        self.assertEqual([s[f'I{i}'].value for i in (5, 6, 8, 9)], ['Sem fórmula']*4)
+        for i in (5, 6, 8, 9):
+            self.assertTrue(all(s[f'{col}{i}'].data_type != 'f' for col in 'GHI'))
+        self.assertEqual(s['D8'].value, '123456789123456.78')
+        self.assertEqual(s['G9'].value, '999999999998000000000001.00')
+        self.assertEqual(s['F7'].value, -1)
+        self.assertNotIn('"R$"', s['F7'].number_format)
+        self.assertEqual(s['G7'].data_type, 'f')
+
+    def test_dynamic_user_content_cannot_become_xml_formulas_links_or_code(self):
+        rich = '<r><t>R$ 5,00</t></r>'
+        source = self.source('=SUM(1,2) R$ 20,00\nhttps://example.invalid/\n'
+                             '+HYPERLINK("x") R$ 100,00\n'+rich+'\n'
+                             '@teste R$ 7,10\n=HYPERLINK("alvo") R$ 10,00 (dez reais)', name='=2+2.pdf')
+        target = self.dynamic(source, query='https://example.invalid/')
+        s = self.sheet(target)
+        self.assertIn('HYPERLINK', s['M5'].value)
+        self.assertEqual(s['M5'].data_type, 's')
+        self.assertIn(rich, s.parent['Valores']['J4'].value)
+        coordinates = []
+        for tab in s.parent:
+            for row in tab.iter_rows():
+                for cell in row:
+                    self.assertIsNone(cell.hyperlink)
+                    if cell.data_type == 'f':
+                        coordinates.append((tab.title, cell.coordinate))
+                        for token in ('HYPERLINK', 'http', '!', '[', 'SUM('):
+                            self.assertNotIn(token, cell.value)
+        self.assertEqual(coordinates, [(s.title, col+'5') for col in 'GHI'])
+        with ZipFile(target) as z:
+            self.assertFalse(any('externalLinks/' in name or 'vbaProject' in name for name in z.namelist()))
+
+    def test_dynamic_receipt_and_formula_verification_fail_closed(self):
+        a = self.source('2 x R$ 30,99 = R$ 61,98')
+        bad = self.root/'invalid.xlsx'
+        with self.assertRaises(ValueError):
+            run('document-analysis', [a], bad, {'format': 'xlsx-dynamic', 'receipt': '0'*64})
+        with patch('xlsxwriter.worksheet.Worksheet.write_formula', return_value=0):
+            with self.assertRaises(ValueError):
+                self.dynamic(a)
+        with patch('xlsxwriter.worksheet.Worksheet.write_number', return_value=0):
+            with self.assertRaises(ValueError):
+                self.dynamic(a)
+        with patch('analysis_calculations._expression', side_effect=[('=1', '=0', '=2'),
+                analysis_calculations._expression(5, 'multiply')]):
+            with self.assertRaises(ValueError):
+                self.dynamic(a)
+        self.assertFalse(any(self.root.glob('*.xlsx')))
+
+    def test_dynamic_large_cent_values_or_exact_literal_fallback(self):
+        source = self.source('R$ 9.999.999.999.999,99 (dez reais)\nR$ 10.000.000.000.000,01 (vinte reais)\n'
+                             '9.999.999.999,99 x 100,00 = 999.999.999.999,00')
+        target = self.dynamic(source)
+        sheet = self.sheet(target)
+        self.assertEqual(sheet['D5'].data_type, 'n')
+        self.assertEqual(Decimal(str(sheet['D5'].value)), Decimal('9999999999999.99'))
+        self.assertEqual(sheet['G5'].data_type, 'f')
+        self.assertEqual(sheet['D6'].value, '10000000000000.01')
+        self.assertEqual(sheet['I6'].value, 'Sem fórmula')
+        self.assertEqual(sheet['I7'].value, 'Sem fórmula')  # product of integer cents exceeds 15 digits
+        self.assertEqual(self.sheet(target, data=True)['H5'].value, 9999999999989.99)
+
+    def test_dynamic_no_equation_from_ambiguous_source(self):
+        source = self.source('Sem cálculo\nR$ 19,98 (texto em reais)\n=HYPERLINK("x")')
+        s = self.sheet(self.dynamic(source))
+        self.assertIn('Sem cálculos', s['A5'].value)
+        self.assertFalse(any(c.data_type == 'f' for tab in s.parent for row in tab for c in row))
+
+    def test_dynamic_recalculation_in_libreoffice_when_installed(self):
+        program = shutil.which('soffice') or '/Applications/LibreOffice.app/Contents/MacOS/soffice'
+        if not os.path.isfile(program):
+            self.skipTest('LibreOffice indisponível para o teste de recálculo.')
+        source = self.source('2 x R$ 30,99 = R$ 61,98\n0,50 x 0,01 = 0,01\n'
+                             '10,00 - 1,50 = 8,50\n0,10 + 0,20 = 0,30\nR$ 10,00 (dez reais)',
+                             'Receita líquida 100,00\nCMV (60,00)\nLucro bruto 40,00')
+        target = self.dynamic(source)
+        s = self.sheet(target)
+        s['E5'] = 4
+        s['F7'] = None
+        s['F8'] = 0.305
+        s['E9'] = 'indefinido'
+        s['F10'] = -59.25
+        s.parent.save(target)  # openpyxl drops the exporter's cached formula results
+        out = self.root/'recalculado'
+        out.mkdir()
+        subprocess.run([program, '--headless', '-env:UserInstallation='+(self.root/'profile').resolve().as_uri(),
+                        '--convert-to', 'xlsx', '--outdir', str(out), str(target)],
+                       check=True, timeout=90, cwd=self.root, capture_output=True)
+        recalculated = self.sheet(out/target.name, data=True)
+        self.assertEqual([recalculated[f'{col}5'].value for col in 'GHI'], [123.96, -61.98, 'Diferença'])
+        self.assertEqual([recalculated[f'{col}6'].value for col in 'GHI'], [0.01, 0, 'Confere'])
+        self.assertEqual([recalculated[f'I{i}'].value for i in (7, 8, 9)], ['Revisar']*3)
+        self.assertEqual([recalculated[f'{col}10'].value for col in 'GHI'], [40.75, -0.75, 'Diferença'])
+        self.assertEqual(recalculated.parent['Conferências']['D2'].value, 61.98)
 
     def test_duplicate_alias_symlink_and_forbidden_document_are_refused(self):
         a = self.source('Pagamento')

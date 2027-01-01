@@ -16,7 +16,8 @@ import unicodedata
 
 import fitz
 
-from analysis_values import amounts, date_mentions, fold, money, printed_equation, written_after, written_amount
+from analysis_calculations import Calculation, Operand, verify_sheet, write_sheet
+from analysis_values import amounts, date_mentions, equation_parts, fold, money, written_after, written_amount
 from ocr_page import _private_write
 from pdf_content import _canonical, _source
 
@@ -152,10 +153,11 @@ class Review:
         self.seen = set()
         self.clauses = defaultdict(lambda: defaultdict(list))
         self.statements = defaultdict(lambda: defaultdict(list))
+        self.plans = {}
         self.bytes = self.pages = self.text_bytes = self.lines = 0
 
     def add(self, topic, title, note, source, *, level='info', other=None,
-            amount=None, reference=None, day=None, period=None):
+            amount=None, reference=None, day=None, period=None, calculation=None):
         row = dict(id=len(self.rows)+1, topic=topic, level=level, title=title, note=note, source=source)
         if other is not None:
             row['other'] = other
@@ -172,10 +174,12 @@ class Review:
         if len(self.rows) >= MAX_ROWS or self.bytes > MAX_REPORT:
             raise ValueError('A análise excedeu 40.000 achados ou 24 MiB. Divida a seleção em grupos menores.')
         self.rows.append(row)
+        if calculation is not None:
+            self.plans[row['id']] = calculation
 
-    def check(self, title, source, actual, expected, note, other=None, period=None):
+    def check(self, title, source, actual, expected, note, other=None, period=None, calculation=None):
         self.add('check', title, note, source, other=other, amount=actual, reference=expected,
-                 level=_classify_delta(actual, expected), period=period)
+                 level=_classify_delta(actual, expected), period=period, calculation=calculation)
 
     def read(self, file, ordinal):
         with _open_source(file) as source:
@@ -294,7 +298,9 @@ class Review:
                     continue
                 self.add('comparison', label, 'Valor do documento comparado menos a base. Confira unidade, moeda e período.',
                          new[0][0], other=old[0][0], level=_classify_delta(new[0][1], old[0][1]),
-                         amount=new[0][1], reference=old[0][1], period=period)
+                         amount=new[0][1], reference=old[0][1], period=period,
+                         calculation=Calculation('Entre documentos', 'reference', new[0][2],
+                             Operand(old[0][0], old[0][1], label+' · '+before[1], old[0][2])))
 
 
 class PageReview:
@@ -348,11 +354,14 @@ class PageReview:
             self.periods = header
             self.group = []
             return
-        equation = printed_equation(line)
+        equation = equation_parts(line)
         if equation:
-            actual, expected = equation
-            self.review.check('Equação impressa', src, actual, expected,
-                              'Expressão de dois termos. Resultado calculado com arredondamento ao centavo.')
+            currency, left, right = equation.currencies
+            self.review.check('Equação impressa', src, equation.actual, equation.expected,
+                              'Expressão de dois termos. Resultado calculado com arredondamento ao centavo.',
+                              calculation=Calculation('Equação impressa', equation.operation, currency,
+                                  Operand(src, equation.left, 'Primeiro termo', left),
+                                  Operand(src, equation.right, 'Segundo termo', right)))
             self.group = []
             return
         metric = _metric(normalized)
@@ -371,7 +380,9 @@ class PageReview:
                                     src, amount=amount.value, level='review')
                 else:
                     self.review.check('Valor por extenso', src, amount.value, stated,
-                                      'Algarismos em comparação com a expressão entre parênteses.')
+                                      'Algarismos em comparação com a expressão entre parênteses.',
+                                      calculation=Calculation('Por extenso', 'reference', amount.currency,
+                                          Operand(src, stated, 'Por extenso · '+phrase, True)))
         if metric and values:
             self._statement(metric, src, values)
             self.group = []
@@ -405,14 +416,15 @@ class PageReview:
         previous = None
         for i, amount in enumerate(values):
             period = self.periods[i] if self.periods else f'Coluna {i+1}'
-            self.metrics[label, period].append((src, amount.value))
-            self.review.statements[self.ordinal][label, period].append((src, amount.value))
+            self.metrics[label, period].append((src, amount.value, amount.currency))
+            self.review.statements[self.ordinal][label, period].append((src, amount.value, amount.currency))
             self.review.add('statement', label, 'Valor na unidade apresentada pelo demonstrativo.', src,
                             amount=amount.value, period=period)
             if previous is not None:
                 self.review.add('comparison', label, 'Coluna da direita menos a imediatamente anterior. Confira a ordem dos períodos.',
-                                src, period=period, amount=amount.value, reference=previous)
-            previous = amount.value
+                                src, period=period, amount=amount.value, reference=previous.value,
+                                calculation=Calculation('Entre colunas', 'reference', amount.currency, previous))
+            previous = Operand(src, amount.value, label+' · '+period, amount.currency)
 
     def _reconcile(self):
         checks = [
@@ -428,12 +440,14 @@ class PageReview:
                 parts = [self.metrics.get((label, period), []) for label in (total, left, right)]
                 if any(len(items) != 1 for items in parts):
                     continue
-                (src, actual), (a, x), (b, y) = [items[0] for items in parts]
+                (src, actual, currency), (a, x, cx), (b, y, cy) = [items[0] for items in parts]
                 sign = '−' if deduct else '+'
                 expected = x-abs(y) if deduct else x+y
                 note = (f'{left} (linha {a["line"]}) {sign} ' + ('módulo de ' if deduct else '') +
                         f'{right.lower()} (linha {b["line"]}). Confirme o sinal e a unidade.')
-                self.review.check(total, src, actual, expected, note, other=a, period=period)
+                self.review.check(total, src, actual, expected, note, other=a, period=period,
+                                  calculation=Calculation('Demonstrativo', 'deduct' if deduct else 'add', currency,
+                                      Operand(a, x, left, cx), Operand(b, y, right, cy)))
 
     def _ledger(self, src, text, values):
         if not values:
@@ -441,15 +455,19 @@ class PageReview:
                 self.balance = None
             return
         if _OPENING.search(text):
-            self.balance = (src, values[0].value) if len(values) == 1 else None
+            self.balance = (src, values[0].value, values[0].currency) if len(values) == 1 else None
             self.review.add('ledger', 'Saldo de abertura', 'Referência para a conferência dos lançamentos seguintes.',
                             src, amount=self.balance[1] if self.balance else None, level='info' if self.balance else 'review')
             return
         if _CLOSING.search(text) and len(values) == 1:
             if self.balance is not None:
-                self.review.check('Saldo de encerramento', src, values[0].value, self.balance[1],
-                                  'Conferência com o saldo calculado ou informado anteriormente.', other=self.balance[0])
-            self.balance = (src, values[0].value)
+                previous, value, currency = self.balance
+                plan = None if currency is None else Calculation('Saldo anterior', 'reference', values[0].currency,
+                    Operand(previous, value, 'Saldo informado', currency))
+                self.review.check('Saldo de encerramento', src, values[0].value, value,
+                                  'Conferência com o saldo calculado ou informado anteriormente.', other=previous,
+                                  calculation=plan)
+            self.balance = (src, values[0].value, values[0].currency)
             self.review.add('ledger', 'Saldo de encerramento', 'Saldo transcrito do extrato.', src, amount=values[0].value)
             return
         if not _ENTRY_DATE.match(text) or len(values) > 2:
@@ -479,11 +497,19 @@ class PageReview:
         if len(values) == 2:
             balance = values[1].value
             if expected is not None:
+                previous, before, currency = self.balance
+                plan = None
+                if value.marked and currency is not None:
+                    plan = Calculation('Lançamento', 'add', values[1].currency,
+                                       Operand(previous, before, 'Saldo informado', currency),
+                                       Operand(src, signed, 'Lançamento com sinal', value.currency))
                 self.review.check('Saldo após lançamento', src, balance, expected,
-                                  'Saldo anterior mais o lançamento com sinal. Confira a ordem das linhas.', other=self.balance[0])
-            self.balance = (src, balance)
+                                  'Saldo anterior mais o lançamento com sinal. Confira a ordem das linhas.', other=previous,
+                                  calculation=plan)
+            self.balance = (src, balance, values[1].currency)
         else:
-            self.balance = (src, expected) if expected is not None else None
+            # None distinguishes a derived balance from an actual bank entry.
+            self.balance = (src, expected, None) if expected is not None else None
 
 
 @contextmanager
@@ -502,7 +528,7 @@ def analyze(inputs, output, options):
     if not isinstance(query, str) or len(query.encode('utf-8')) > 320:
         raise ValueError('A pesquisa aceita até 320 bytes de texto.')
     mode = options.get('format', 'json')
-    if mode not in ('json', 'xlsx'):
+    if mode not in ('json', 'xlsx', 'xlsx-dynamic'):
         raise ValueError('Escolha o formato JSON ou Excel.')
     review = Review(_clean(query))
     for ordinal, file in enumerate(inputs, 1):
@@ -513,16 +539,16 @@ def analyze(inputs, output, options):
     data = _canonical(report)
     if len(data) > MAX_REPORT:
         raise ValueError('O relatório excedeu 24 MiB. Analise uma seleção menor.')
-    if mode == 'xlsx':
+    if mode in ('xlsx', 'xlsx-dynamic'):
         if options.get('receipt') != report['receipt']:
             raise ValueError('A análise mudou ou não foi conferida. Analise novamente os mesmos PDFs antes de exportar.')
-        _export(report, output)
+        _export(report, output, review.plans if mode == 'xlsx-dynamic' else None)
     else:
         _private_write(output, data)
 
 
-def _export(report, output):
-    """Only string literals and finite values. Do not trust Excel's type inference."""
+def _export(report, output, plans=None):
+    """The default contains no formulas. Only application-generated plans opt in."""
     import xlsxwriter
     from zipfile import ZipFile
 
@@ -547,7 +573,12 @@ def _export(report, output):
                                               'text_wrap': True, 'valign': 'top'})
 
             def literal(sheet, row, col, value, style=copy):
-                if sheet.write_string(row, col, str(value), style) != 0:
+                text = str(value)
+                # In constant-memory mode XlsxWriter treats this exact wrapper
+                # as rich XML even for write_string(). Keep it literal.
+                if text.startswith('<r>') and text.endswith('</r>'):
+                    text = "'" + text
+                if sheet.write_string(row, col, text, style) != 0:
                     raise ValueError('Uma célula excedeu o limite da planilha.')
 
             def numeric(sheet, row, col, value):
@@ -601,6 +632,9 @@ def _export(report, output):
                 cover.write_number(row, 3, doc['textPages'])
                 literal(cover, row, 4, doc['sha256'], monospaced)
             cover.autofilter(base, 0, base+len(report['documents']), 4)
+            if plans is not None:
+                dynamic_rows = write_sheet(workbook, report, plans, literal=literal, table=table, banner=banner,
+                                           styles=(title, notes, copy, attention, monospaced))
             fields = ['Estado', 'Indicador', 'Data ou período', 'Valor', 'Referência', 'Diferença',
                       'Nº PDF', 'Página', 'Linha', 'Trecho do documento', 'Observação',
                       'Outro PDF', 'Página de referência', 'Linha de referência', 'Trecho de referência']
@@ -632,3 +666,5 @@ def _export(report, output):
     with ZipFile(path) as archive:
         if archive.testzip() is not None or 'xl/workbook.xml' not in archive.namelist():
             raise ValueError('A verificação final da planilha falhou.')
+        if plans is not None:
+            verify_sheet(archive, dynamic_rows, plans)

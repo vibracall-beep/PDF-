@@ -49,6 +49,7 @@ struct DocumentLibraryView: View {
     @State private var searchSelectedOnly = true
     @State private var useEmbeddings = true
     @State private var editing: LibraryDocument?
+    @State private var diagnosis: DocumentLibraryDiagnosis?
     @State private var showSync = false
     @State private var syncReview: LibrarySyncPreview?
     @State private var syncURL: URL?
@@ -125,10 +126,20 @@ struct DocumentLibraryView: View {
         .onChange(of: command, initial: true) { _, request in applyCommand(request) }
         .onDisappear {
             if !library.openingReader { library.cancel() }
+            diagnosis = nil
             passwords = [:]; library.result = nil; library.answer = nil; library.comparison = nil
             ApplicationTask.start { await library.store.clearSearchCache() }
         }
         .sheet(item: $editing) { document in metadataSheet(document) }
+        .sheet(item: $diagnosis) { report in
+            DocumentLibraryDiagnosisView(report: report) { id in
+                filter = LibrarySmartFilter()
+                selectedFolder = nil
+                selected = [id]
+                showHistoryFirst = true
+                showSearchFirst = false
+            }
+        }
         .sheet(isPresented: $showSync, onDismiss: { syncURL = nil; syncReview = nil; attemptedPreview = false }) { syncSheet }
         .sheet(isPresented: $showFolderEditor) { smartFolderSheet }
         .sheet(isPresented: $showSettingsExchange) {
@@ -499,10 +510,23 @@ struct DocumentLibraryView: View {
         }.padding(24).frame(width: 640).interactiveDismissDisabled(library.busy)
     }
     private func verifyHistory() {
-        library.run("Conferindo todas as versões e os arquivos originais da biblioteca…") { _ in
-            let report = try await library.store.verifyHistory()
-            let size = ByteCountFormatter.string(fromByteCount: report.bytes, countStyle: .file)
-            return "Verificação concluída. Documentos · \(report.documents)   Versões · \(report.versions)   PDFs distintos · \(report.distinctPDFs) (\(size))   Protegidos · \(report.protectedPDFs)"
+        library.run("Conferindo todas as versões e os PDFs locais sem alterar a biblioteca…") { cancellation in
+            let report = try await library.store.diagnoseHistory(cancellation: cancellation)
+            try Task.checkCancellation()
+            try cancellation.check()
+            if report.catalog != library.catalog {
+                library.catalog = report.catalog
+                selected.formIntersection(report.catalog.documents.map(\.id))
+                passwords = [:]
+                library.result = nil
+                library.answer = nil
+                library.comparison = nil
+            }
+            diagnosis = report
+            if report.affected > 0 {
+                return "Atenção. \(PortugueseCount.label(report.affected, "versão com falha", "versões com falha")). " + report.summary
+            }
+            return "Verificação concluída. " + report.summary
         }
     }
     private func importDocuments() {

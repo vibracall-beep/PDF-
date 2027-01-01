@@ -109,6 +109,74 @@ def check_document_copies(root,source):
     print('Portable document tools: blank pages, inspection, properties and exact visible pixels passed.',flush=True)
 
 
+def check_review_tools(root):
+    """Exercise the delivered review tools on a fresh PDF in each installation."""
+    from pdf_engine import run
+    import fitz
+    import zipfile
+    editing = root / 'edit.pdf'
+    with fitz.open() as doc:
+        for number in (1,2,3):
+            page = doc.new_page()
+            page.insert_text((50,75), f'Version ABC page {number}', fontsize=12)
+            page.insert_text((50,200), 'Keep this paragraph.')
+            page.add_text_annot((330,350), 'Retain')
+        doc.save(editing)
+    inspection = root / 'content.json'
+    run('content-inspect',[editing],inspection)
+    state = json.loads(inspection.read_bytes())
+    changes = [dict(id=item['id'],action='replace',rect=item['rect'],text=item['text'].replace('ABC','XY'),
+                    font_size=item['font_size'],alignment='left',color=item['color'],character_spacing=0.0,
+                    allow_font_substitution=False)
+               for item in state['objects'] if item['kind'] == 'text' and 'ABC' in item['text'] and item['page'] in (1,3)]
+    output = root / 'edited.pdf'
+    run('content-apply',[editing],output,dict(source_sha256=state['source_sha256'],edits=changes))
+    with fitz.open(output) as doc:
+        if doc.page_count != 3 or len(changes) != 2:
+            raise ValueError('Incomplete multi-page edit.')
+        for page,word in zip(doc,['XY','ABC','XY']):
+            if word not in page.get_text() or 'Keep this paragraph.' not in page.get_text() or not list(page.annots()):
+                raise ValueError('Incorrect multi-page edit or lost annotation.')
+    source = root / 'contract.pdf'
+    address = 'test@example.invalid'
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((50, 52), 'CLÁUSULA PRIMEIRA - Pagamento')
+        page.insert_text((50, 100), 'Valor devido R$ 512,45 em 12/09/2026.')
+        page.insert_text((50, 150), address)
+        page.set_rotation(90)
+        doc.save(source)
+    original = source.read_bytes()
+    review, report = root / 'private.json', root / 'values.json'
+    run('privacy-review', [source], review)
+    plan = json.loads(review.read_bytes())
+    found = [item['id'] for item in plan['suggestions'] if item['kind'] == 'email']
+    if len(found) != 1 or address.encode() in review.read_bytes():
+        raise ValueError('The installed privacy module produced an invalid review.')
+    selection = dict(approved=True,ids=found,source_sha256=plan['source_sha256'],plan_sha256=plan['plan_sha256'])
+    output = root / 'private.pdf'
+    run('redact',[source],output,{'privacy_selection':selection})
+    with fitz.open(output) as doc:
+        text = doc[0].get_text()
+        if address in text or '512,45' not in text or doc[0].rotation != 90:
+            raise ValueError('The installed redaction module changed the wrong area.')
+    run('document-analysis',[output],report)
+    result = json.loads(report.read_bytes())
+    if not any(row.get('amount') == '512.45' and row['source']['page'] == 1 for row in result['rows']):
+        raise ValueError('No source-linked amount in installed review.')
+    spreadsheet = root / 'values.xlsx'
+    run('document-analysis',[output],spreadsheet,{'format':'xlsx','receipt':result['receipt']})
+    with zipfile.ZipFile(spreadsheet) as book:
+        if 'xl/workbook.xml' not in book.namelist() or book.testzip() is not None:
+            raise ValueError('Workbook is invalid.')
+    copy = root / 'compressed.pdf'
+    run('compress',[output],copy,dict(adaptive_compression=True,image_dpi=144,quality=85))
+    with fitz.open(copy) as doc:
+        if original != source.read_bytes() or '512,45' not in doc[0].get_text() or address in doc[0].get_text():
+            raise ValueError('Original or visual privacy lost after compression.')
+    print('Portable review: rotated privacy, linked BRL amount, Excel export and adaptive compression passed.', flush=True)
+
+
 def ocr_fixture_font():
     """Use only in-memory font bytes supplied by the signed Python packages."""
     import io
@@ -240,6 +308,7 @@ def main():
         with fitz.open(root / 'rotated.pdf') as pdf:
             assert pdf[0].rotation == 90 and 'portable verification' in pdf[0].get_text()
         check_document_copies(root,source)
+        check_review_tools(root)
         check_qpdf_crypto(root, source, runtime / 'bin/qpdf')
         print('Portable qpdf: AES-128 authentication, incorrect passwords, AES-256 and independent text passed.', flush=True)
         run('validate-pdfua', [str(source)], str(root / 'standards.json'), {})

@@ -524,6 +524,83 @@ actor DocumentLibraryStore {
         }
     }
 
+    /// Unlike a mutating library session, a diagnostic must never bootstrap
+    /// a missing pointer, repair permissions, create folders or acquire a
+    /// writable handle. Use the existing advisory lock in shared mode.
+    func diagnoseHistory(cancellation: NativeCancellation) throws -> DocumentLibraryDiagnosis {
+        try Task.checkCancellation()
+        try cancellation.check()
+        try LibraryFiles.directory(directory, create: false)
+        let lockURL = directory.appendingPathComponent(".lock")
+        let lock = Darwin.open(lockURL.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard lock >= 0 else { throw LibraryFailure.unsafePath }
+        defer { Darwin.close(lock) }
+        var lockInfo = stat()
+        guard fstat(lock, &lockInfo) == 0, lockInfo.st_mode & S_IFMT == S_IFREG,
+              lockInfo.st_uid == geteuid() else { throw LibraryFailure.unsafePath }
+        guard flock(lock, LOCK_SH | LOCK_NB) == 0 else { throw LibraryFailure.busy }
+        defer { flock(lock, LOCK_UN) }
+        try LibraryFiles.directory(catalogs, create: false)
+        guard let pointer = try readPointer(currentFile) else { throw LibraryFailure.missingPointer }
+        let path = catalogs.appendingPathComponent(pointer.hash + ".json")
+        let original = try LibraryFiles.read(path, maximum: LibraryFiles.maximumManifest)
+        guard LibraryFiles.hash(original) == pointer.hash,
+              let catalog = try? JSONDecoder().decode(LibraryCatalog.self, from: original) else {
+            throw LibraryFailure.corrupt
+        }
+        try LibraryFiles.validate(catalog)
+        var folderInfo = stat()
+        let folderStatus: DocumentLibraryDiagnosis.Status?
+        if lstat(objects.path, &folderInfo) != 0 {
+            folderStatus = errno == ENOENT ? .missing : .unavailable
+        } else {
+            folderStatus = folderInfo.st_mode & S_IFMT == S_IFDIR && folderInfo.st_uid == geteuid() ? nil : .unavailable
+        }
+        var results = [String: DocumentLibraryDiagnosis.Status]()
+        for document in catalog.documents {
+            for revision in document.revisions {
+                try Task.checkCancellation()
+                try cancellation.check()
+                let hash = revision.fingerprint
+                guard results[hash] == nil else { continue }
+                if let folderStatus { results[hash] = folderStatus; continue }
+                let location = objects.appendingPathComponent(hash + ".pdf")
+                var before = stat(), after = stat()
+                guard lstat(location.path, &before) == 0 else {
+                    results[hash] = errno == ENOENT ? .missing : .unavailable
+                    continue
+                }
+                guard before.st_mode & S_IFMT == S_IFREG else { results[hash] = .unavailable; continue }
+                guard before.st_size == revision.byteCount else { results[hash] = .changed; continue }
+                do {
+                    try inspectRevision(revision, at: location)
+                    guard lstat(location.path, &after) == 0, before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+                          before.st_size == after.st_size, before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+                          before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec else {
+                        results[hash] = .changed
+                        continue
+                    }
+                    results[hash] = .verified
+                } catch is CancellationError { throw CancellationError() }
+                catch LibraryFailure.corrupt { results[hash] = .changed }
+                catch LibraryFailure.invalidPDF { results[hash] = .invalidPDF }
+                catch { results[hash] = .unavailable }
+            }
+        }
+        try Task.checkCancellation()
+        try cancellation.check()
+        var currentLock = stat()
+        guard lstat(lockURL.path, &currentLock) == 0, currentLock.st_dev == lockInfo.st_dev,
+              currentLock.st_ino == lockInfo.st_ino, try readPointer(currentFile) == pointer,
+              try LibraryFiles.read(path, maximum: LibraryFiles.maximumManifest) == original else {
+            throw LibraryFailure.corrupt
+        }
+        let report = try DocumentLibraryDiagnosis(catalog: catalog, status: results)
+        try Task.checkCancellation()
+        try cancellation.check()
+        return report
+    }
+
     func verifyHistory() throws -> LibraryIntegrity {
         try locked {
             let catalog = try readCatalog()

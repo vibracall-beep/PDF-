@@ -167,6 +167,27 @@ jobs:
           name: PDF-document-panels-${{ matrix.runner }}
           path: ${{ runner.temp }}/DocumentPanels
           if-no-files-found: error
+      - name: Inspect toolbar contrast in seven native appearance transitions
+        id: appearance
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.native.outcome == 'success' }}
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/PDF-appearance"
+          python3 scripts/run-with-timeout.py --seconds 90 --sample-on-timeout -- "$RUNNER_TEMP/pdf-installed/PDF.app/Contents/MacOS/PDF" --render-appearance-preview "$RUNNER_TEMP/PDF-appearance/PDF-appearance.png"
+          python3 - <<'PYTHON'
+          import sys, os
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          import check_appearance_preview as checker
+          report, originals = checker.validate_report(Path(os.environ['RUNNER_TEMP']) / 'PDF-appearance')
+          print('Installed toolbar checks:', len(checker.CHECKS), 'validated originals:', len(originals))
+          PYTHON
+      - name: Retain original toolbar frames and contrast readings
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: PDF-appearance-${{ matrix.runner }}
+          path: ${{ runner.temp }}/PDF-appearance
+          if-no-files-found: ignore
       - name: Record Apple Vision capability independently
         id: vision
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.native.outcome == 'success' }}
@@ -352,7 +373,7 @@ jobs:
           if-no-files-found: ignore
       - name: Assemble relocatable binary distribution
         id: binary_build
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.native.outcome == 'success' && steps.stress.outcome == 'success' && steps.benchmark.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.native.outcome == 'success' && steps.appearance.outcome == 'success' && steps.stress.outcome == 'success' && steps.benchmark.outcome == 'success' }}
         run: |
           python3 scripts/package_binary.py --installed "$RUNNER_TEMP/pdf-installed/PDF.app" --output "$RUNNER_TEMP/PDF-distribution" --commit "$GITHUB_SHA"
       - name: Validate portable app without host dependencies or network
@@ -422,7 +443,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ steps.window_early.outcome == 'success' && steps.window_installed.outcome == 'success' && steps.compute.outcome == 'success' && steps.integrity.outcome == 'success' && steps.ai_quality.outcome == 'success' && steps.accessibility.outcome == 'success' && steps.vision.outcome == 'success' && steps.stress.outcome == 'success' && steps.binary_install.outcome == 'success' && steps.binary_isolation.outcome == 'success' && 'PDF-binary-validated' || 'PDF-binary-unvalidated' }}-${{ matrix.runner }}
+          name: ${{ steps.window_early.outcome == 'success' && steps.window_installed.outcome == 'success' && steps.compute.outcome == 'success' && steps.integrity.outcome == 'success' && steps.ai_quality.outcome == 'success' && steps.accessibility.outcome == 'success' && steps.vision.outcome == 'success' && steps.appearance.outcome == 'success' && steps.stress.outcome == 'success' && steps.binary_install.outcome == 'success' && steps.binary_isolation.outcome == 'success' && 'PDF-binary-validated' || 'PDF-binary-unvalidated' }}-${{ matrix.runner }}
           path: ${{ runner.temp }}/PDF-binary-artifact/*
           if-no-files-found: ignore
           retention-days: 7
@@ -446,7 +467,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ steps.window_early.outcome == 'success' && steps.window_installed.outcome == 'success' && steps.compute.outcome == 'success' && steps.integrity.outcome == 'success' && steps.ai_quality.outcome == 'success' && steps.compile.outcome == 'success' && steps.qpdf.outcome == 'success' && steps.native.outcome == 'success' && steps.install.outcome == 'success' && steps.preview.outcome == 'success' && steps.accessibility.outcome == 'success' && steps.vision.outcome == 'success' && steps.stress.outcome == 'success' && steps.benchmark.outcome == 'success' && steps.package.outcome == 'success' && steps.binary_install.outcome == 'success' && steps.binary_isolation.outcome == 'success' && ((steps.vision.outputs.apple_vision_passed != 'true' || steps.benchmark.outputs.uses_tesseract == 'true') && 'PDF-source-ocr-compatibility' || 'PDF-source') || 'PDF-source-unvalidated' }}-${{ matrix.runner }}
+          name: ${{ steps.window_early.outcome == 'success' && steps.window_installed.outcome == 'success' && steps.compute.outcome == 'success' && steps.integrity.outcome == 'success' && steps.ai_quality.outcome == 'success' && steps.compile.outcome == 'success' && steps.qpdf.outcome == 'success' && steps.native.outcome == 'success' && steps.install.outcome == 'success' && steps.preview.outcome == 'success' && steps.accessibility.outcome == 'success' && steps.vision.outcome == 'success' && steps.appearance.outcome == 'success' && steps.stress.outcome == 'success' && steps.benchmark.outcome == 'success' && steps.package.outcome == 'success' && steps.binary_install.outcome == 'success' && steps.binary_isolation.outcome == 'success' && ((steps.vision.outputs.apple_vision_passed != 'true' || steps.benchmark.outputs.uses_tesseract == 'true') && 'PDF-source-ocr-compatibility' || 'PDF-source') || 'PDF-source-unvalidated' }}-${{ matrix.runner }}
           path: |
             dist/PDF-source.tar.gz
             dist/PDF-source.tar.gz.sha256

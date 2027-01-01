@@ -159,10 +159,15 @@ struct DocumentAnalysisView: View {
             }.padding(18).frame(minWidth: 480, idealWidth: 700, minHeight: 420, idealHeight: 760)
         }
         .confirmationDialog("Salvar a análise em Excel?", isPresented: $confirmExport) {
-            Button("Escolher destino…") { exportReport() }
+            Button("Excel sem fórmulas…") { exportReport() }
+                .accessibilityIdentifier("pdf.analysis.export.static")
+            if report?.rows.contains(where: { ($0.topic == "check" || $0.topic == "comparison") && $0.delta != nil }) == true {
+                Button("Excel com conferência dinâmica…") { exportReport(dynamic: true) }
+                    .accessibilityIdentifier("pdf.analysis.export.dynamic")
+            }
             Button("Cancelar", role: .cancel) {}
         } message: {
-            Text("A planilha incluirá todas as seções, inclusive as ocultas pelos filtros. Pode conter dados pessoais e texto da camada de OCR. Guarde-a em local privado.")
+            Text("O Excel inclui todas as seções, inclusive as ocultas pelos filtros. Pode conter dados pessoais e texto do OCR. Guarde-o em local privado. A opção dinâmica acrescenta uma aba com fórmulas do aplicativo para cálculos verificáveis. Hipóteses e valores que perderiam precisão ficam sem fórmulas.")
         }
     }
 
@@ -372,12 +377,13 @@ struct DocumentAnalysisView: View {
         })
     }
 
-    private func exportReport() {
+    private func exportReport(dynamic: Bool = false) {
         guard !busy, let report, ApplicationWork.isAcceptingWork,
-              let destination = model.selectOutput(extension: "xlsx", toolName: "Análise", originalURL: files.first) else { return }
+              let destination = model.selectOutput(extension: "xlsx",
+                  toolName: dynamic ? "Análise com conferência" : "Análise", originalURL: files.first) else { return }
         issue = ""; exported = nil; running = true
         model.execute(operation: "document-analysis", inputs: files, output: destination,
-                      options: ["format": "xlsx", "receipt": report.receipt, "query": query],
+                      options: ["format": dynamic ? "xlsx-dynamic" : "xlsx", "receipt": report.receipt, "query": query],
                       title: "Conferindo as fontes e gerando a planilha", completion: { outcome in
             running = false
             do { exported = try outcome.get() }

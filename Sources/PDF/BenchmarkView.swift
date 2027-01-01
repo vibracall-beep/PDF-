@@ -133,6 +133,7 @@ struct BenchmarkView: View {
     @EnvironmentObject private var preferences:AppearancePreferences
     @StateObject private var controller = BenchmarkController()
     @StateObject private var aiController = LocalAIAuditController()
+    @ObservedObject private var stability = StabilityMonitor.shared
     @State private var input:URL?
     @State private var pages = 100
     var body:some View {
@@ -157,11 +158,12 @@ struct BenchmarkView: View {
                 }.disabled(controller.busy || aiController.busy)
                 HStack {
                     if controller.busy { ProgressView().controlSize(.small); Button("Cancelar") { controller.cancel() } }
-                    else { Button("Medir desempenho") { controller.start(input:input,pages:pages) }.accessibilityIdentifier("pdf.benchmark.execute").buttonStyle(.borderedProminent).disabled(aiController.busy) }
+                    else { Button("Medir desempenho") { controller.start(input:input,pages:pages) }.accessibilityIdentifier("pdf.benchmark.execute").buttonStyle(.borderedProminent).disabled(aiController.busy || stability.busy) }
                     if controller.report != nil { Button("Exportar relatório…") { controller.export(model: model) } }
                     Text(controller.message).font(.callout).textSelection(.enabled)
                 }
                 if let report = controller.report { results(report) }
+                StabilityPanel(monitor: stability, otherMeasurement: controller.busy || aiController.busy)
                 aiEvaluation
             }.padding(28).frame(maxWidth:1000,alignment:.leading).frame(maxWidth:.infinity)
         }.tint(preferences.accent).onDisappear { controller.cancel(); aiController.cancel() }
@@ -176,7 +178,7 @@ struct BenchmarkView: View {
                         ProgressView().controlSize(.small)
                         Button("Cancelar avaliação") { aiController.cancel() }
                     } else {
-                        Button("Avaliar IA local") { aiController.start() }.disabled(controller.busy)
+                        Button("Avaliar IA local") { aiController.start() }.disabled(controller.busy || stability.busy)
                     }
                     if aiController.report != nil { Button("Exportar avaliação…") { aiController.export(model: model) } }
                 }

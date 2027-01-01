@@ -202,7 +202,17 @@ _EQUATION = re.compile(r'^(?:[^0-9=]{1,42}: *)?(' + _OPERAND + ') *([+−×x*-])
                        ') *= *(-? ?' + _OPERAND + ')$', re.I)
 
 
-def printed_equation(text):
+@dataclass(frozen=True)
+class PrintedEquation:
+    actual: Decimal
+    expected: Decimal
+    left: Decimal
+    right: Decimal
+    operation: str
+    currencies: tuple[bool, bool, bool]
+
+
+def equation_parts(text):
     match = _EQUATION.fullmatch(text)
     if match is None:
         return None
@@ -211,6 +221,15 @@ def printed_equation(text):
     a, b, result = value(match[1]), value(match[3]), value(match[4])
     with localcontext() as context:
         context.prec = 36
-        expected = a+b if match[2] == '+' else a-b if match[2] in ('-', '−') else a*b
+        operation = 'add' if match[2] == '+' else 'subtract' if match[2] in ('-', '−') else 'multiply'
+        expected = a+b if operation == 'add' else a-b if operation == 'subtract' else a*b
         expected = expected.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        return result, expected
+        return PrintedEquation(result, expected, a, b, operation,
+                               tuple('R$' in match[i].upper() for i in (4, 1, 3)))
+
+
+def printed_equation(text):
+    equation = equation_parts(text)
+    if equation is not None:
+        return equation.actual, equation.expected
+    return None

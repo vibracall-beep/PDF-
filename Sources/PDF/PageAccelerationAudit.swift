@@ -14,6 +14,7 @@ import CryptoKit
         try pipeline(fixture, regular: regular, critical: critical)
         try stream()
         try adaptivePreset()
+        try StabilityAudit.verifyShortRun()
     }
 
     private static func adaptivePreset() throws {

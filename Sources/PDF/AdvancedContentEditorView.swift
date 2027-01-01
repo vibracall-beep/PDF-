@@ -109,6 +109,8 @@ private struct AdvancedContentEditorWorkspace: View {
     @ObservedObject private var session:ContentEditorSession
     @ObservedObject private var controller:AdvancedDocumentController
     @State private var showDiscardPrompt = false
+    @State private var replacing = false
+    @State private var lastReplacement: (digest: String, before: ContentEditBuffer, after: ContentEditBuffer)?
     @State private var pendingTransition: EditorTransition?
     private enum EditorTransition { case open, reload }
     @MainActor init(session:ContentEditorSession) { self.session = session; self.controller = session.controller }
@@ -144,6 +146,25 @@ private struct AdvancedContentEditorWorkspace: View {
             if let content = controller.content, let document = controller.preview {
                 VStack(alignment:.leading,spacing:8) {
                     HStack {
+                        Button("Localizar e substituir…") {
+                            retainDraft()
+                            guard buffer.drafts.isEmpty else {
+                                validation = "Prepare ou descarte seus rascunhos antes de buscar."
+                                return
+                            }
+                            replacing = true
+                        }.disabled(loadingAsset || model.busy || controller.working)
+                        .accessibilityIdentifier("pdf.editor.findandreplace")
+                        if let last = lastReplacement, last.digest == content.source_sha256, buffer == last.after {
+                            Button("Desfazer troca") {
+                                retainDraft()
+                                guard buffer == last.after else { return }
+                                buffer = last.before
+                                draft = selected.map { last.before.value(for:$0) }
+                                lastReplacement = nil
+                                validation = "Troca desfeita. As alterações anteriores foram preservadas."
+                            }.disabled(loadingAsset || model.busy || controller.working)
+                        }
                         Picker("Página", selection: pageBinding) { ForEach(content.pages) { Text("\($0.page)").tag($0.page) } }.accessibilityLabel("Página").frame(width: 160)
                         Text("\(PortugueseCount.label(edits.count, "alteração preparada", "alterações preparadas"))").foregroundStyle(.secondary)
                         if !buffer.drafts.isEmpty { Text("\(PortugueseCount.label(buffer.drafts.count,"rascunho não preparado","rascunhos não preparados"))").foregroundStyle(.orange) }
@@ -151,7 +172,7 @@ private struct AdvancedContentEditorWorkspace: View {
                     }
                     HStack {
                         if !buffer.drafts.isEmpty { Button("Preparar rascunhos") { prepareDrafts() }.disabled(controller.working || model.busy || loadingAsset) }
-                        Button("Descartar alterações") { buffer.reset(); draft = selected.map(ContentEditDraft.init); validation = "Alterações descartadas." }.disabled(!buffer.hasChanges || controller.working || loadingAsset)
+                        Button("Descartar alterações") { lastReplacement = nil; buffer.reset(); draft = selected.map(ContentEditDraft.init); validation = "Alterações descartadas." }.disabled(!buffer.hasChanges || controller.working || loadingAsset)
                         Spacer()
                         Button("Exportar cópia…") { export() }.buttonStyle(.borderedProminent)
                             .disabled(edits.isEmpty || !buffer.drafts.isEmpty || controller.working || model.busy || loadingAsset)
@@ -202,7 +223,26 @@ private struct AdvancedContentEditorWorkspace: View {
         }.padding(24)
         }
         }.onAppear { selectFirstObject() }
-            .onChange(of: controller.content?.source_sha256) { _, _ in selectFirstObject() }
+            .onChange(of: controller.content?.source_sha256) { _, _ in
+                replacing = false
+                lastReplacement = nil
+                selectFirstObject()
+            }
+            .sheet(isPresented:$replacing) {
+                if let content = controller.content {
+                    let origin = buffer
+                    ContentReplacementSheet(content:content,page:page,original:origin) { updated in
+                        guard buffer == origin, controller.content?.source_sha256 == content.source_sha256,
+                              !controller.working, !model.busy, !loadingAsset else {
+                            throw AdvancedDocumentValidation.failure("Feche a busca e confira a revisão atual.")
+                        }
+                        lastReplacement = (content.source_sha256, origin, updated)
+                        buffer = updated
+                        draft = selected.map { updated.value(for:$0) }
+                        validation = "Trechos preparados. A prévia da página ainda mostra a origem."
+                    }
+                }
+            }
             .confirmationDialog("Descartar as alterações desta revisão?",isPresented:$showDiscardPrompt,titleVisibility:.visible) {
                 Button("Descartar e continuar",role:.destructive) { if let pendingTransition { performTransition(pendingTransition) }; pendingTransition = nil }
                 Button("Continuar editando",role:.cancel) { pendingTransition = nil }

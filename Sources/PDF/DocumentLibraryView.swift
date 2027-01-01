@@ -50,6 +50,9 @@ struct DocumentLibraryView: View {
     @State private var useEmbeddings = true
     @State private var editing: LibraryDocument?
     @State private var showSync = false
+    @State private var syncReview: LibrarySyncPreview?
+    @State private var syncURL: URL?
+    @State private var attemptedPreview = false
     @State private var showSettingsExchange = false
     @State private var selectedFolder: UUID?
     @State private var editingFolder: UUID?
@@ -126,7 +129,7 @@ struct DocumentLibraryView: View {
             ApplicationTask.start { await library.store.clearSearchCache() }
         }
         .sheet(item: $editing) { document in metadataSheet(document) }
-        .sheet(isPresented: $showSync) { syncSheet }
+        .sheet(isPresented: $showSync, onDismiss: { syncURL = nil; syncReview = nil; attemptedPreview = false }) { syncSheet }
         .sheet(isPresented: $showFolderEditor) { smartFolderSheet }
         .sheet(isPresented: $showSettingsExchange) {
             SettingsExchangeView(store: library.store).environmentObject(model).environmentObject(preferences)
@@ -141,6 +144,10 @@ struct DocumentLibraryView: View {
                 Button(action: importDocuments) { Label("Importar PDFs", systemImage: "plus") }.buttonStyle(.borderedProminent).disabled(unavailable)
                 Button { showSync = true } label: { Label("Sincronizar…", systemImage: "arrow.triangle.2.circlepath") }.disabled(unavailable)
                 Button { showSettingsExchange = true } label: { Image(systemName: "slider.horizontal.3") }.help("Trocar ajustes, perfis e marcadores").disabled(unavailable)
+                Button(action: verifyHistory) { Image(systemName: "checkmark.shield") }
+                    .help("Verificar a integridade de todas as versões locais")
+                    .accessibilityLabel("Verificar histórico da biblioteca").accessibilityIdentifier("pdf.library.verify")
+                    .disabled(unavailable)
                 Button(action: library.load) { Image(systemName: "arrow.clockwise") }.help("Recarregar catálogo").disabled(unavailable)
             }
             Text("Cópias locais, coleções e versões verificadas. Seus arquivos originais permanecem intactos.")
@@ -460,12 +467,43 @@ struct DocumentLibraryView: View {
             Text("Snapshots de ajustes, perfis ou marcadores preparados por você também são transferidos. No outro Mac, revise e aplique cada snapshot em ‘Trocar ajustes’; receber um arquivo nunca altera automaticamente suas preferências.").font(.callout)
             Text("A sincronização ocorre somente ao acionar este comando. Versões divergentes são mantidas no histórico e em cópias separadas na pasta ‘conflicts’. Não há exclusão automática nem substituição silenciosa. Aguarde o provedor concluir a transferência antes de abrir no outro Mac.")
                 .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button("Cancelar") { showSync = false }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Escolher pasta e sincronizar…") { chooseSync() }.buttonStyle(.borderedProminent)
+            if let review = syncReview, let folder = syncURL {
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(folder.path).font(.callout.bold()).lineLimit(2).truncationMode(.middle)
+                        Label("Enviar \(review.sentVersions) versões e \(review.settingsToSend) ajustes", systemImage: "arrow.up.circle")
+                        Text("\(review.outgoing.count) PDFs novos na pasta · \(ByteCountFormatter.string(fromByteCount: review.uploads, countStyle: .file))")
+                            .font(.caption)
+                        Label("Receber \(review.receivedVersions) versões e \(review.settingsToReceive) ajustes", systemImage: "arrow.down.circle")
+                        Text("\(review.incoming.count) PDFs novos neste Mac · \(ByteCountFormatter.string(fromByteCount: review.downloads, countStyle: .file))")
+                            .font(.caption)
+                        Text("Documentos com versões divergentes após a troca · \(review.conflicts)").bold()
+                        Text("O tamanho considera só os PDFs distintos, sem metadados e cópias de conflito.").font(.caption)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                }
+            } else if attemptedPreview {
+                Text(library.message).font(.callout).textSelection(.enabled)
             }
-        }.padding(28).frame(width: 600)
+            HStack {
+                Button(library.busy ? "Interromper" : "Cancelar") {
+                    if library.busy { library.cancel() } else { showSync = false }
+                }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if library.busy { ProgressView().controlSize(.small) }
+                Button("Comparar com pasta…") { chooseSync() }.disabled(unavailable)
+                if let folder = syncURL, let review = syncReview {
+                    Button("Sincronizar agora") { confirmSync(folder, review: review) }
+                        .buttonStyle(.borderedProminent).disabled(unavailable)
+                }
+            }
+        }.padding(24).frame(width: 640).interactiveDismissDisabled(library.busy)
+    }
+    private func verifyHistory() {
+        library.run("Conferindo todas as versões e os arquivos originais da biblioteca…") { _ in
+            let report = try await library.store.verifyHistory()
+            let size = ByteCountFormatter.string(fromByteCount: report.bytes, countStyle: .file)
+            return "Verificação concluída. Documentos · \(report.documents)   Versões · \(report.versions)   PDFs distintos · \(report.distinctPDFs) (\(size))   Protegidos · \(report.protectedPDFs)"
+        }
     }
     private func importDocuments() {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.pdf]; panel.allowsMultipleSelection = true
@@ -488,9 +526,20 @@ struct DocumentLibraryView: View {
     private func chooseSync() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        showSync = false
-        library.run("Verificando manifestos e sincronizando cópias…") { _ in
-            let report = try await library.store.synchronize(with: url); library.catalog = report.catalog
+        syncURL = nil; syncReview = nil; attemptedPreview = true
+        library.run("Comparando os históricos e verificando os arquivos…") { _ in
+            let review = try await library.store.previewSync(with: url)
+            try Task.checkCancellation()
+            syncURL = url; syncReview = review
+            return "Comparação concluída. Nenhum PDF foi transferido."
+        }
+    }
+    private func confirmSync(_ url: URL, review: LibrarySyncPreview) {
+        syncURL = nil; syncReview = nil
+        library.run("Verificando os dados da comparação e sincronizando cópias…") { _ in
+            let report = try await library.store.synchronize(with: url, reviewing: review)
+            library.catalog = report.catalog
+            showSync = false
             return "\(PortugueseCount.label(report.received, "versão", "versões")) e \(PortugueseCount.label(report.configurationsReceived, "ajuste recebido", "ajustes recebidos")) · \(PortugueseCount.label(report.conflicts, "documento", "documentos")) com ramificações preservadas."
         }
     }

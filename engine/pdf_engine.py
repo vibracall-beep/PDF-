@@ -1352,10 +1352,14 @@ def _markdown(doc,pages,output,options=None):
 
 def _word(doc,pages,output,options=None):
     from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_ROW_HEIGHT_RULE
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.image.exceptions import UnrecognizedImageError, InvalidImageStreamError, UnexpectedEndOfFileError
     from docx.shared import Pt, Inches, RGBColor
     from docx.enum.section import WD_SECTION_START
-    from document_layout import recurring_marginal_lines, marginal_line_key, word_paragraphs
+    from document_layout import recurring_marginal_lines, marginal_line_key, word_paragraphs, office_face
     from PIL import Image
     from scan_analysis import analyze, elements, source_mode
     options=options or {}
@@ -1432,9 +1436,31 @@ def _word(doc,pages,output,options=None):
                         r,c=merge['row'],merge['column'];end_r=r+merge['row_span'];end_c=c+merge['column_span']
                         table.cell(r,c).merge(table.cell(end_r-1,end_c-1))
                         covered.update((rr,cc) for rr in range(r,end_r) for cc in range(c,end_c) if (rr,cc)!=(r,c))
+                    heights=block.get('row_heights',[])
                     for r,row in enumerate(rows):
+                        if r<len(heights) and 0<heights[r]<section.page_height.pt:
+                            table.rows[r].height=Pt(heights[r])
+                            table.rows[r].height_rule=WD_ROW_HEIGHT_RULE.AT_LEAST
                         for c,value in enumerate(row):
-                            if (r,c) not in covered: table.cell(r,c).text=str(value or '')
+                            if (r,c) in covered: continue
+                            cell=table.cell(r,c);cell.text=str(value or '')
+                            style=block.get('cell_styles',{}).get((r,c))
+                            if not style: continue
+                            if 'background' in style:
+                                shade=OxmlElement('w:shd')
+                                shade.set(qn('w:fill'),f"{style['background']:06X}")
+                                cell._tc.get_or_add_tcPr().append(shade)
+                            cell.vertical_alignment=WD_CELL_VERTICAL_ALIGNMENT.CENTER
+                            for paragraph in cell.paragraphs:
+                                paragraph.paragraph_format.space_before=Pt(0)
+                                paragraph.paragraph_format.space_after=Pt(0)
+                                paragraph.alignment={'center':WD_ALIGN_PARAGRAPH.CENTER,
+                                    'right':WD_ALIGN_PARAGRAPH.RIGHT}.get(style['alignment'],WD_ALIGN_PARAGRAPH.LEFT)
+                                for run in paragraph.runs:
+                                    run.font.name=office_face(style['font'])
+                                    run.font.size=Pt(style['size'])
+                                    run.font.bold=bool(style['flags']&16);run.font.italic=bool(style['flags']&2)
+                                    run.font.color.rgb=RGBColor.from_string(f"{style['color']:06X}")
                 continue
             if block['type']==1:
                 try: result.add_picture(io.BytesIO(block['image']),width=Pt(min(available_width,block['bbox'][2]-block['bbox'][0])))
@@ -1454,7 +1480,9 @@ def _word(doc,pages,output,options=None):
 
 
 def _powerpoint(doc,pages,output,options):
+    from document_layout import powerpoint_table, office_face
     from pptx import Presentation
+    from pptx.enum.text import MSO_AUTO_SIZE
     from pptx.util import Inches, Pt
     from pptx.dml.color import RGBColor
     result = Presentation(); result.slide_width = Inches(10)
@@ -1468,24 +1496,41 @@ def _powerpoint(doc,pages,output,options):
         if mode == 'image':
             slide.shapes.add_picture(io.BytesIO(page.get_pixmap(dpi=150).tobytes('png')),int(left),int(top),width=int(page.rect.width*scale),height=int(page.rect.height*scale))
             continue
-        for block in page.get_text('dict')['blocks']:
+        # A PowerPoint table has no reliable rotation transform. Keep text
+        # frames on rotated pages to retain their original orientation.
+        if page.rotation:
+            blocks=[dict(type=0,bbox=line['bbox'],lines=[line]) if block['type']==0 else block
+                    for block in page.get_text('dict')['blocks']
+                    for line in (block['lines'] if block['type']==0 else [None])]
+        else:
+            blocks=_page_elements(page,options)
+        for block in blocks:
             x0,y0,x1,y1 = block['bbox']
             transformed=fitz.Rect(block['bbox'])*page.rotation_matrix
             width=max(1,int((x1-x0)*scale)); height=max(1,int((y1-y0)*scale))
+            rotation=page.rotation
+            if block['type']==0:
+                direction=tuple(block['lines'][0].get('dir',(1,0)))
+                turn={(0,-1):270,(0,1):90,(-1,0):180}.get(direction,0)
+                if turn in (90,270): width,height=height,width
+                rotation=(rotation+turn)%360
             x=int(left+(transformed.x0+transformed.x1)*scale/2-width/2)
             y=int(top+(transformed.y0+transformed.y1)*scale/2-height/2)
-            if block['type']==1:
+            if block['type']==2:
+                powerpoint_table(slide,block,x,y,width,height,scale)
+            elif block['type']==1:
                 picture=slide.shapes.add_picture(io.BytesIO(block['image']),x,y,width=width,height=height)
                 picture.rotation=page.rotation
             else:
                 box = slide.shapes.add_textbox(x,y,width,height)
-                box.rotation=page.rotation
-                frame = box.text_frame; frame.word_wrap=False
+                box.rotation=rotation
+                frame = box.text_frame; frame.word_wrap=False;frame.auto_size=MSO_AUTO_SIZE.NONE
                 frame.margin_left=frame.margin_right=frame.margin_top=frame.margin_bottom=0
                 for n,line in enumerate(block['lines']):
                     paragraph = frame.paragraphs[0] if n==0 else frame.add_paragraph()
                     for span in line['spans']:
-                        run = paragraph.add_run(); run.text=span['text']; run.font.size=Pt(span['size']*scale/12700)
+                        run = paragraph.add_run(); run.text=span['text']; run.font.size=Pt(max(1,min(400,span['size']*scale/12700)))
+                        run.font.name=office_face(span.get('font','Arial'))
                         run.font.bold=bool(span['flags']&16); run.font.italic=bool(span['flags']&2)
                         ink=span.get('color',0); run.font.color.rgb=RGBColor((ink>>16)&255,(ink>>8)&255,ink&255)
     result.save(output)
@@ -1494,8 +1539,8 @@ def _powerpoint(doc,pages,output,options):
 def _excel(doc,pages,output,options=None):
     from openpyxl import Workbook
     from openpyxl.comments import Comment
-    from openpyxl.styles import Font
-    from document_layout import table_groups, spreadsheet_text, format_sheet
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from document_layout import table_groups, spreadsheet_text, format_sheet, office_face
     from scan_analysis import analyze, source_mode
     options=options or {}
     result = Workbook(); result.remove(result.active)
@@ -1527,17 +1572,29 @@ def _excel(doc,pages,output,options=None):
                     sheet.merge_cells(start_row=start+merge['row'],start_column=merge['column']+1,
                         end_row=start+merge['row']+merge['row_span']-1,end_column=merge['column']+merge['column_span'])
                 for cell in sheet[start]: cell.font=Font(bold=True)
+                for (r,c),style in group.get('cell_styles',{}).items():
+                    cell=sheet.cell(start+r,c+1)
+                    cell.alignment=Alignment(horizontal=style['alignment'])
+                    if 'background' in style:
+                        cell.fill=PatternFill('solid',fgColor=f"FF{style['background']:06X}")
+                    cell.font=Font(name=office_face(style['font']),size=style['size'],
+                        bold=r==0 or bool(style['flags']&16),italic=bool(style['flags']&2),
+                        color=f"FF{style['color']:06X}")
                 sheet.cell(start,1).comment=Comment('Origem: página '+str(i+1)+'; retângulo '+','.join(str(round(value,2)) for value in group['bbox'])+'. Revise a estrutura extraída.','PDF')
             prior_table=is_table
         format_sheet(sheet)
     result.save(output)
 
 
-def _visual_compare(first,second,output):
+def _visual_compare(first,second,output,*,audit_pages=None):
     from PIL import Image, ImageChops, ImageEnhance
     # The transaction layer owns the staging file; streaming is still atomic to callers.
     with output.open('w',encoding='utf-8') as stream:
         stream.write('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Comparação PDF</title><style>body{font-family:system-ui;margin:24px;background:#f4f5fa;color:#202533}.row{display:flex;gap:16px}figure{margin:0;width:33%}img{width:100%;border:1px solid #ccd}section{margin-bottom:32px}figcaption{padding:8px}</style><h1>Comparação visual de PDFs</h1><p>Renderização a 96 DPI. Diferenças pequenas devem ser revisadas no documento original.</p>')
+        if audit_pages is not None:
+            stream.write('<aside><strong>Conferência da conversão</strong><p>Compare o conteúdo original com a reexportação do Office. '
+                         'A sequência usa palavras extraídas e normalizadas. Ela pode mudar mesmo sem perda visual. '
+                         'A diferença de cor mede a variação média dos canais RGB na tela. Não representa uma nota de qualidade.</p></aside>')
         for i in range(max(len(first),len(second))):
             images=[]; canvases=[]; diff=None; enhanced=None
             try:
@@ -1555,7 +1612,11 @@ def _visual_compare(first,second,output):
                 diff=ImageChops.difference(*canvases)
                 changed=(i>=len(first) or i>=len(second) or first[i].rect!=second[i].rect or diff.getbbox() is not None)
                 enhanced=ImageEnhance.Contrast(diff).enhance(3)
-                stream.write(f'<section><h2>Página {i+1}: {"alterada" if changed else "igual"}</h2><div class="row">')
+                stream.write(f'<section><h2>Página {i+1}: {"alterada" if changed else "igual"}</h2>')
+                if audit_pages is not None:
+                    from document_layout import conversion_page_summary
+                    stream.write(conversion_page_summary(audit_pages[i],diff))
+                stream.write('<div class="row">')
                 for label,image in zip(('Original','Comparação','Diferenças'),[*canvases,enhanced]):
                     stream.write(f'<figure><img alt="{label}" src="data:image/png;base64,')
                     with io.BytesIO() as data:
@@ -1589,7 +1650,7 @@ def capabilities():
     pyhanko=importlib.util.find_spec('pyhanko') is not None
     tesseract=bool(shutil.which('tesseract'))
     return dict(
-        version='0.8.0',operations=list(TOOLS),
+        version='0.9.0',operations=list(TOOLS),
         dependencies=dict(office=bool(office),ocr=bool(shutil.which('ocrmypdf')),tesseract=tesseract,
                           html=importlib.util.find_spec('playwright') is not None,pyhanko=pyhanko,
                           java=bool(java),verapdf=jar_status=='verified'),

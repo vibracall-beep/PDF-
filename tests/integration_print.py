@@ -67,6 +67,92 @@ class PrintIntegration(unittest.TestCase):
             checks = {item['code']: item['status'] for item in broken['pdfx_checks']['checks']}
             self.assertEqual(checks['output-profile'], 'failed')
 
+    def test_real_pdfx_box_actions_and_output_conditions_are_checked_independently(self):
+        profile = cmyk_profile()
+        self.assertIsNotNone(profile)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, candidate = root / 'planta.pdf', root / 'prova.pdf'
+            with fitz.open() as document:
+                document.new_page(width=300, height=400).insert_text((40, 100), 'Amostra')
+                document.save(source)
+            run('pdfx', [source], candidate, {'icc_profile': str(profile)})
+            before = candidate.read_bytes()
+            for index, (issue, target, key, value) in enumerate((
+                ('page-boxes', 'page', 'TrimBox', '[-10 15 210 390]'),
+                ('print-interactivity', 'page', 'AA', '<< /O << /S /Named /N /NextPage >> >>'),
+                ('output-profile', 'intent', 'OutputConditionIdentifier', '123'),
+                ('output-profile', 'intent', 'OutputConditionIdentifier', '(   )'),
+                ('output-profile', 'intent', 'S', '(/GTS_PDFX)'),
+                ('output-profile', 'duplicate', None, None),
+            )):
+                with self.subTest(i=index, key=key):
+                    altered = root / f'issue-{index}.pdf'
+                    with fitz.open(candidate) as doc:
+                        catalog = doc.pdf_catalog()
+                        intent = int(doc.xref_get_key(catalog, 'OutputIntents')[1].strip('[]').split()[0])
+                        if target == 'duplicate':
+                            clone = doc.get_new_xref()
+                            doc.update_object(clone, doc.xref_object(intent))
+                            doc.xref_set_key(clone, 'OutputConditionIdentifier', '()')
+                            doc.xref_set_key(catalog, 'OutputIntents', f'[{intent} 0 R {clone} 0 R]')
+                        else:
+                            doc.xref_set_key(doc[0].xref if target == 'page' else intent, key, value)
+                        doc.save(altered)
+                    result = inspect_structure(altered)['pdfx_checks']
+                    failed = [row['code'] for row in result['checks'] if row['status']=='failed']
+                    self.assertIn(issue, failed)
+                    self.assertIsNone(result['conformant'])
+            self.assertEqual(candidate.read_bytes(), before)
+
+    def test_pdfx_of_cropped_linked_and_annotated_pages_has_verified_print_geometry(self):
+        profile = cmyk_profile()
+        self.assertIsNotNone(profile)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, candidate = root / 'livro.pdf', root / 'impressao.pdf'
+            with fitz.open() as doc:
+                first = doc.new_page(width=460, height=500)
+                first.insert_text((70, 100), 'Conteudo visivel')
+                first.insert_link({'kind':fitz.LINK_URI, 'from':fitz.Rect(70, 80, 180, 105),
+                                   'uri':'https://example.invalid/'})
+                first.set_cropbox(fitz.Rect(24, 36, 420, 488))
+                second = doc.new_page(width=300, height=400)
+                second.insert_text((50, 60), 'Pagina dois')
+                second.add_text_annot((90, 120), 'Nota de revisao')
+                second.set_trimbox(fitz.Rect(20, 20, 280, 380))
+                second.set_bleedbox(fitz.Rect(14, 14, 286, 386))
+                doc.save(source)
+            original = source.read_bytes()
+            run('pdfx', [source], candidate, {'icc_profile': str(profile)})
+            result = inspect_structure(candidate)
+            self.assertEqual(result['pdfx_checks']['status'], 'checks_passed')
+            self.assertTrue(all(not page['interactive_content'] for page in result['pages']))
+            first, second = [item['page_boxes'] for item in result['pages']]
+            self.assertEqual(first['declared']['TrimBox'], [24, 12, 420, 464])
+            self.assertEqual(first['declared']['TrimBox'], first['declared']['BleedBox'])
+            self.assertEqual(second['bleed_margins'], dict(top=6, bottom=6, left=6, right=6))
+            with fitz.open(candidate) as doc:
+                self.assertTrue(doc[0].search_for('Conteudo visivel'))
+                self.assertTrue(doc[1].search_for('Pagina dois'))
+                self.assertEqual(doc[0].get_links(), [])
+            self.assertEqual(source.read_bytes(), original)
+
+    def test_pdfx_ambiguous_trim_is_refused_without_replacing_output(self):
+        profile = cmyk_profile()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, candidate = root / 'livro.pdf', root / 'prova.pdf'
+            with fitz.open() as doc:
+                page = doc.new_page(width=300, height=400)
+                page.set_bleedbox(fitz.Rect(12, 12, 288, 388))
+                doc.save(source)
+            original = source.read_bytes()
+            with self.assertRaisesRegex(ValueError, 'Defina o corte'):
+                run('pdfx', [source], candidate, {'icc_profile':str(profile)})
+            self.assertEqual(source.read_bytes(), original)
+            self.assertFalse(candidate.exists())
+
     def test_actual_rendered_process_ink_coverage_across_two_pages(self):
         import json
         self.assertIsNotNone(shutil.which('gs'))

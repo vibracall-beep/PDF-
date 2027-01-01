@@ -16,7 +16,7 @@ import tempfile
 
 from PIL import Image, UnidentifiedImageError
 
-from scan_analysis import _read_words
+from scan_analysis import _read_words, balance_paper
 
 INPUT_LIMIT = 128 * 1024 * 1024
 OUTPUT_LIMIT = 16 * 1024 * 1024
@@ -116,6 +116,11 @@ def recognize(input_path, output_path, options, external):
     # Same private transaction as the JSON output; cleanup includes interruption.
     with tempfile.TemporaryDirectory(prefix='.ocr-page-', dir=Path(output_path).parent) as temporary:
         root = Path(temporary)
+        with image.convert('L') as grayscale:
+            balanced = balance_paper(grayscale)
+        if balanced is not None:
+            image.close()
+            image = balanced
         image.info.clear()
         encoded = io.BytesIO(); image.save(encoded, format='PNG')
         image.close()

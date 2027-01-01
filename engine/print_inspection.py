@@ -274,6 +274,91 @@ def _numeric(value):
     return None
 
 
+def _declared_text(dictionary, key):
+    # Do not stringify arbitrary objects into identifiers. In particular
+    # null, arrays and numbers are not non-empty text declarations.
+    value = _object(_raw(dictionary, key))
+    return str(value) if isinstance(value, g.TextStringObject) else ''
+
+
+def _box_coordinates(value):
+    """Normalize either pair of opposite corners without silently clipping."""
+    value = _object(value)
+    if not isinstance(value, g.ArrayObject) or len(value) != 4:
+        return None
+    xy = [_numeric(number) for number in value]
+    if any(n is None or abs(n) > 10_000_000 for n in xy):
+        return None
+    left, right = sorted([xy[0], xy[2]])
+    bottom, top = sorted([xy[1], xy[3]])
+    if left == right or bottom == top:
+        return None
+    return [left, bottom, right, top]
+
+
+def _print_boxes(page):
+    """Check raw page boxes before a rendering library substitutes defaults.
+
+    Only MediaBox and CropBox are inheritable among these five keys. Missing
+    bleed must not silently become evidence that real bleed was specified.
+    All coordinates stay in the page's default user space, before rotation.
+    """
+    names = ('MediaBox', 'CropBox', 'TrimBox', 'ArtBox', 'BleedBox')
+    boxes, inherited, issues = {}, [], []
+    visited = []
+    current = page
+    for depth in range(33):
+        if not isinstance(current, g.DictionaryObject) or any(current is prior for prior in visited):
+            issues.append('invalid-parent')
+            break
+        visited.append(current)
+        for name in (names if not depth else names[:2]):
+            if name in boxes:
+                continue
+            raw = _raw(current, '/' + name)
+            if raw is None or isinstance(_object(raw), g.NullObject):
+                continue
+            boxes[name] = _box_coordinates(raw)
+            if depth:
+                inherited.append(name)
+            if boxes[name] is None:
+                issues.append('invalid-' + name)
+        if all(name in boxes for name in names[:2]):
+            break
+        current = _object(_raw(current, '/Parent'))
+        if current is None or isinstance(current, g.NullObject):
+            break
+    else:
+        issues.append('parent-depth')
+
+    def contains(outer, inner):
+        return (outer[0] <= inner[0] and outer[1] <= inner[1]
+                and outer[2] >= inner[2] and outer[3] >= inner[3])
+
+    final_names = [name for name in ('TrimBox', 'ArtBox') if name in boxes]
+    if not final_names:
+        issues.append('missing-final-box')
+    elif len(final_names) > 1:
+        issues.append('conflicting-final-boxes')
+    media = boxes.get('MediaBox')
+    if 'MediaBox' not in boxes:
+        issues.append('missing-MediaBox')
+    for name in names[1:]:
+        if media and boxes.get(name) and not contains(media, boxes[name]):
+            issues.append(name + '-outside-media')
+    for outer in ('CropBox', 'BleedBox'):
+        for name in final_names:
+            if boxes.get(outer) and boxes.get(name) and not contains(boxes[outer], boxes[name]):
+                issues.append(name + '-outside-' + outer)
+    margins = None
+    if len(final_names) == 1 and not issues and boxes.get('BleedBox'):
+        x0, y0, x1, y1 = boxes[final_names[0]]
+        left, bottom, right, top = boxes['BleedBox']
+        margins = dict(left=x0-left, bottom=y0-bottom, right=right-x1, top=top-y1)
+    return dict(declared=boxes, inherited=inherited, issues=issues,
+                bleed_margins=margins, units='default-user-space', valid=not issues)
+
+
 def inspect_structure(path, password=''):
     """Return facts and bounded checks; no result is a PDF/X certification."""
     findings = []
@@ -336,9 +421,10 @@ def inspect_structure(path, password=''):
             if not isinstance(obj, g.DictionaryObject):
                 item['error'] = 'OutputIntent não é um dicionário.'
             else:
-                item['subtype'] = str(obj.get('/S', ''))
-                item['condition'] = str(_object(obj.get('/OutputConditionIdentifier', '')))[:1024]
-                item['info'] = str(_object(obj.get('/Info', '')))[:1024]
+                subtype = _object(_raw(obj, '/S'))
+                item['subtype'] = str(subtype) if isinstance(subtype, g.NameObject) else None
+                item['condition'] = _declared_text(obj, '/OutputConditionIdentifier')[:1024]
+                item['info'] = _declared_text(obj, '/Info')[:1024]
                 try:
                     item['profile'] = profile_info(_raw(obj, '/DestOutputProfile'))
                     embedded = _object(_raw(obj, '/DestOutputProfile'))
@@ -361,7 +447,8 @@ def inspect_structure(path, password=''):
             page = reference.get_object()
             entry = dict(page=index + 1, color_spaces=[], spot_inks=[], graphics_states=[],
                          transparency_groups=[], fonts=[], uninspected=[],
-                         engineering=dict(three_d=0, missing_3d_data=0))
+                         page_boxes=_print_boxes(page), interactive_content=[],
+                         engineering=dict(three_d=0, missing_3d_data=0, models=[]))
             seen, active = set(), set()
             drawing_seen, drawing_active = set(), set()
 
@@ -604,6 +691,13 @@ def inspect_structure(path, password=''):
                         drawing(value, location + category + str(name), depth + 1, expected)
                 active.remove(identity)
 
+            # Report page-specific details rather than relying on a viewer's
+            # clipped geometry, which can conceal inconsistent boundaries.
+            box_issues = entry['page_boxes']['issues']
+            if box_issues and box_issues != ['missing-final-box']:
+                finding('print-page-boxes', box_issues)
+            if '/AA' in page:
+                entry['interactive_content'].append('page-additional-actions')
             group(page, 'page')
             walk(resources, 'page')
             acroform = _object(_raw(reader.root, '/AcroForm'))
@@ -615,16 +709,28 @@ def inspect_structure(path, password=''):
             annotations = _object(_raw(page, '/Annots'))
             if annotations is not None and not isinstance(annotations, (g.ArrayObject, g.NullObject)):
                 entry['uninspected'].append('Annots: lista inválida')
-            for annotation_reference in _array(annotations):
+            for position, annotation_reference in enumerate(_array(annotations), 1):
                 consume()
                 annotation = _object(annotation_reference)
                 if not isinstance(annotation, g.DictionaryObject):
                     entry['uninspected'].append('Annots: anotação inválida')
                     continue
-                if str(annotation.get('/Subtype','')) == '/3D':
-                    entry['engineering']['three_d'] += 1
-                    if '/3DD' not in annotation or isinstance(_raw(annotation,'/3DD'),g.NullObject):
-                        entry['engineering']['missing_3d_data'] += 1
+                subtype = str(annotation.get('/Subtype', ''))
+                for token in ('/A', '/AA', '/FS', '/RichMediaContent'):
+                    if token in annotation:
+                        entry['interactive_content'].append(f'annotation-{position}' + token)
+                if subtype in ('/3D', '/FileAttachment', '/Sound', '/Movie', '/Screen', '/RichMedia'):
+                    entry['interactive_content'].append(f'annotation-{position}' + subtype)
+                if subtype == '/3D':
+                    from engineering_preflight import inspect_model
+                    engineering = entry['engineering']
+                    engineering['three_d'] += 1
+                    model = inspect_model(annotation)
+                    engineering['models'].append(dict(annotation=position, **model))
+                    if model['data_status'] == 'missing':
+                        engineering['missing_3d_data'] += 1
+                    if model['issues']:
+                        finding('review-engineering-model', dict(annotation=position, issues=model['issues']))
                 appearances = _object(_raw(annotation, '/AP'))
                 if appearances is None or isinstance(appearances, g.NullObject):
                     continue
@@ -640,6 +746,8 @@ def inspect_structure(path, password=''):
                             drawing(stream, f'annotation/{state}/{name}', expected='form')
                     else:
                         entry['uninspected'].append(f'annotation/{state}: aparência inválida')
+            if entry['interactive_content']:
+                finding('interactive-print-content', entry['interactive_content'])
             entry['spot_inks'] = sorted(set(entry['spot_inks']))
             if entry['spot_inks']:
                 finding('spot-inks-declared', entry['spot_inks'])
@@ -657,7 +765,7 @@ def inspect_structure(path, password=''):
             info = g.DictionaryObject()
         if not isinstance(info, g.DictionaryObject):
             raise ValueError('O dicionário de metadados de impressão é inválido.')
-        declared = str(_object(info.get('/GTS_PDFXVersion', '')))
+        declared = _declared_text(info, '/GTS_PDFXVersion')[:128]
         checks = []
         def check(code, passed, detail):
             checks.append(dict(code=code, status='passed' if passed else 'failed', detail=detail))
@@ -671,17 +779,28 @@ def inspect_structure(path, password=''):
                 version = (999, 0)
         check('pdf-version', version <= (1, 3), '.'.join(map(str, version)))
         check('unencrypted', not encrypted, 'PDF/X não permite criptografia.')
-        check('title', bool(str(_object(info.get('/Title', ''))).strip()), 'Título do documento.')
-        check('trapped', str(info.get('/Trapped', '')) in ('/True', '/False'), 'Estado Trapped explícito.')
-        valid_intents = [item for item in output_intents if item['subtype'] == '/GTS_PDFX' and item['condition'] and item['profile'] and 'error' not in item]
-        check('output-profile', len(valid_intents) == 1, 'Uma condição de impressão PDF/X com perfil ICC interpretável.')
+        check('title', bool(_declared_text(info, '/Title').strip()), 'Título do documento.')
+        trapped = _object(_raw(info, '/Trapped'))
+        check('trapped', isinstance(trapped, g.NameObject) and trapped in ('/True', '/False'), 'Estado Trapped explícito.')
+        pdfx_intents = [item for item in output_intents if item['subtype'] == '/GTS_PDFX']
+        valid_intents = [item for item in pdfx_intents
+                         if item['condition'].strip() and item['profile'] and 'error' not in item]
+        check('page-boxes', all(item['page_boxes']['valid'] for item in pages),
+              'Uma única caixa final TrimBox ou ArtBox em cada página, dentro da mídia, do recorte e da sangria declarados.')
+        check('print-interactivity', not any(item['interactive_content'] for item in pages),
+              'Revisão conservadora de ações de página, anotações interativas, mídia e anexos.')
+        check('output-profile', len(valid_intents) == len(pdfx_intents) == 1, 'Uma condição de impressão PDF/X com perfil ICC interpretável.')
         check('color-profile-integrity', not any(item['code'] in ('invalid-color-profile', 'invalid-output-profile', 'invalid-output-intents', 'uninspected-color-profile', 'uninspected-output-profile') for item in findings), 'Perfis ICC dos recursos e condições de saída.')
         check('embedded-fonts', all(font['embedded'] for page in pages for font in page['fonts']), 'Fontes declaradas, incluindo formulários e aparências.')
         check('no-transparency-resources', not any(page['transparency_groups'] or any(state['transparency'] for state in page['graphics_states']) for page in pages), 'Inspeção dos recursos; não expande programas de desenho.')
         check('resource-coverage', parser_mode == 'strict' and not any(page['uninspected'] for page in pages) and not any(item['code'] == 'uninspected-output-profile' for item in findings), 'Recursos dentro dos limites de inspeção e parser estrito.')
         check('no-open-action', '/OpenAction' not in reader.root and '/AA' not in reader.root, 'Ações de abertura do catálogo.')
-        names = _object(reader.root.get('/Names', g.DictionaryObject()))
-        check('no-attached-files-or-javascript', '/EmbeddedFiles' not in names and '/JavaScript' not in names and '/AF' not in reader.root,
+        names = _object(_raw(reader.root, '/Names'))
+        if names is None or isinstance(names, g.NullObject):
+            names = g.DictionaryObject()
+        check('no-attached-files-or-javascript',
+              isinstance(names, g.DictionaryObject) and '/EmbeddedFiles' not in names
+              and '/JavaScript' not in names and '/AF' not in reader.root,
               'Árvores de anexos e JavaScript do catálogo.')
         from engineering_preflight import inspect as inspect_engineering
         engineering=inspect_engineering(reader,version,pages,parser_mode)

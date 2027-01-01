@@ -8,6 +8,7 @@ table: only characters inside an extracted table are replaced by its cells.
 from __future__ import annotations
 
 from collections import Counter
+from bisect import bisect_right
 from dataclasses import dataclass
 import hashlib
 import io
@@ -99,6 +100,146 @@ def _table_geometry(table, rows):
     return dict(merges=merges,column_widths=[b-a for a,b in zip(xs,xs[1:])],row_heights=[b-a for a,b in zip(ys,ys[1:])])
 
 
+def _table_backgrounds(page):
+    """Only consider simple opaque rectangular fills with no group or clip."""
+    fills=[]
+    for path in page.get_cdrawings(extended=True):
+        if path['type'] not in ('f','fs'): continue
+        color=path.get('fill')
+        if (path.get('level')==0 and path.get('fill_opacity')==1 and not path.get('layer')
+                and len(path['items'])==1 and path['items'][0][0]=='re' and color and len(color)==3
+                and all(0<=v<=1 for v in color)):
+            red,green,blue=(round(255*v) for v in color)
+            rgb=(red<<16)|(green<<8)|blue
+        else: rgb=None
+        fills.append((fitz.Rect(path['rect']),rgb))
+        # Bound the extra work for pages with complex vector artwork.
+        if len(fills)>128: return []
+    return list(reversed(fills))
+
+
+def _cell_text_styles(blocks, rows, bounds, geometry, backgrounds):
+    """Recover appearance only when a cell's own source glyphs prove its text.
+
+    Indexing by boundaries and merge anchors avoids scanning every cell for
+    each character. A cell with mixed styles or uncertain correspondence
+    keeps the extracted text, without inventing one style for all of it.
+    """
+    xs=[bounds.x0];ys=[bounds.y0]
+    for width in geometry['column_widths']: xs.append(xs[-1]+width)
+    for height in geometry['row_heights']: ys.append(ys[-1]+height)
+    anchor={};areas={}
+    for merge in geometry['merges']:
+        row,column=merge['row'],merge['column']
+        areas[row,column]=fitz.Rect(merge['rect'])
+        for r in range(row,row+merge['row_span']):
+            for c in range(column,column+merge['column_span']): anchor[r,c]=(row,column)
+    found={}
+    for block in blocks:
+        if block['type']!=0 or not bounds.intersects(block['bbox']): continue
+        for line in block['lines']:
+            for span in line['spans']:
+                if not bounds.intersects(span['bbox']): continue
+                style=(span['font'],span['size'],span['flags'],span['color'],tuple(line['dir']))
+                for char in span['chars']:
+                    if char['c'].isspace(): continue
+                    box=fitz.Rect(char['bbox']);center=(box.tl+box.br)/2
+                    if not bounds.contains(center): continue
+                    r,c=bisect_right(ys,center.y)-1,bisect_right(xs,center.x)-1
+                    if not (0<=r<len(rows) and 0<=c<len(rows[r])): continue
+                    key=anchor.get((r,c),(r,c))
+                    if key not in found: found[key]=([],set(),fitz.Rect(box))
+                    text,styles,area=found[key]
+                    text.append(char['c']);styles.add(style);area.include_rect(box)
+    result={}
+    for (r,c),(text,styles,area) in found.items():
+        if len(styles)!=1 or ''.join(text)!=''.join(str(rows[r][c] or '').split()): continue
+        face,size,flags,color,direction=next(iter(styles))
+        if direction!=(1,0) or not 1<=size<=400: continue
+        cell=areas.get((r,c),fitz.Rect(xs[c],ys[r],xs[c+1],ys[r+1]))
+        left=area.x0-cell.x0;right=cell.x1-area.x1
+        alignment='center' if abs(left-right)<=1.5 else 'right' if right<left and right<=max(12,size) else 'left'
+        style=dict(font=face,size=size,flags=flags,color=color,alignment=alignment)
+        for rect,background in backgrounds:
+            if not rect.intersects(cell): continue
+            if background is not None and rect.contains(cell):
+                style['background']=background
+            break
+        # Pale text would disappear on the Office default white background
+        # if a scan, gradient or complex vector artwork cannot be reproduced.
+        if 'background' not in style and min(fitz.sRGB_to_rgb(color))>230:
+            style['color']=0
+        result[r,c]=style
+    return result
+
+
+def office_face(face):
+    """Remove subset prefixes and map Base-14 style names to family names."""
+    face=re.sub(r'^[A-Z]{6}\+','',face)
+    if re.fullmatch(r'(Helvetica|Courier)(?:-(?:Bold|Oblique|BoldOblique))?',face):
+        return face.split('-')[0]
+    if face in {'Times-Roman','Times-Bold','Times-Italic','Times-BoldItalic'}:
+        return 'Times New Roman'
+    return face
+
+
+def powerpoint_table(slide, block, x, y, width, height, scale):
+    """Create native PowerPoint cells, preserving verified merges and sizing."""
+    from pptx.dml.color import RGBColor
+    from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+    from pptx.oxml.xmlchemy import OxmlElement
+    from pptx.util import Pt
+
+    rows=block['rows'];nrows=len(rows);ncols=len(rows[0])
+    table=slide.shapes.add_table(nrows,ncols,x,y,width,height).table
+    table.first_row=table.first_col=table.horz_banding=table.vert_banding=False
+    for units,total,weights,attribute in (
+            (table.columns,width,block.get('column_widths'),'width'),
+            (table.rows,height,block.get('row_heights'),'height')):
+        # Calculate cumulative edges so rounding to integer EMUs does not
+        # progressively shift the remaining rows or alter the table bounds.
+        if not weights: continue
+        whole=sum(weights);running=0;edge=0
+        for item,weight in zip(units,weights):
+            running+=weight
+            next_edge=round(total*running/whole)
+            setattr(item,attribute,max(1,next_edge-edge));edge=next_edge
+    for merge in block.get('merges',[]):
+        r,c=merge['row'],merge['column']
+        table.cell(r,c).merge(table.cell(r+merge['row_span']-1,c+merge['column_span']-1))
+    for r,row in enumerate(rows):
+        for c,value in enumerate(row):
+            cell=table.cell(r,c)
+            if cell.is_spanned: continue
+            cell.margin_top=cell.margin_bottom=0
+            cell.margin_left=cell.margin_right=max(0,min(int(scale*2),table.columns[c].width//16))
+            cell.vertical_anchor=MSO_ANCHOR.MIDDLE
+            style=block.get('cell_styles',{}).get((r,c),{})
+            cell.fill.solid();cell.fill.fore_color.rgb=RGBColor.from_string(f"{style.get('background',0xFFFFFF):06X}")
+            # The built-in Office theme includes coloured bands and may
+            # hide the grid entirely. Use neutral explicit cell edges.
+            props=cell._tc.get_or_add_tcPr()
+            for edge in ('lnB','lnT','lnR','lnL'):
+                line=OxmlElement('a:'+edge)
+                if block['detection']=='ruled':
+                    line.set('w',str(max(1,int(scale*0.6))))
+                    solid=OxmlElement('a:solidFill');rgb=OxmlElement('a:srgbClr')
+                    rgb.set('val','505050');solid.append(rgb);line.append(solid)
+                else: line.append(OxmlElement('a:noFill'))
+                props.insert(0,line)
+            frame=cell.text_frame;frame.word_wrap=True
+            frame.text=str(value or '')
+            for paragraph in frame.paragraphs:
+                paragraph.space_before=paragraph.space_after=Pt(0)
+                paragraph.alignment={'center':PP_ALIGN.CENTER,'right':PP_ALIGN.RIGHT}.get(style.get('alignment'),PP_ALIGN.LEFT)
+                for run in paragraph.runs:
+                    run.font.name=office_face(style.get('font','Arial'))
+                    run.font.size=Pt(max(1,min(400,style.get('size',10)*scale/12700)))
+                    run.font.bold=bool(style.get('flags',0)&16)
+                    run.font.italic=bool(style.get('flags',0)&2)
+                    run.font.color.rgb=RGBColor.from_string(f"{style.get('color',0):06X}")
+
+
 def _aligned_rows(rows):
     """Explicit borderless mode still requires repeated numeric columns."""
     rows=[row for row in rows if any(str(cell or '').strip() for cell in row)]
@@ -165,7 +306,7 @@ def page_elements(page, options=None):
     # A detected grid is not evidence that all its text was extracted. If any
     # non-whitespace source character is absent from the cells, retain ordinary
     # text for that region rather than silently dropping it during deduplication.
-    verified=[]
+    verified=[];backgrounds=None
     for table,detection in tables:
         rows=table.values
         geometry=_table_geometry(table,rows) if detection=='ruled' else None
@@ -178,7 +319,10 @@ def page_elements(page, options=None):
         source=Counter(char['c'] for block in blocks if block['type']==0 for line in block['lines'] for span in line['spans'] for char in span['chars']
             if not char['c'].isspace() and bounds.contains((fitz.Rect(char['bbox']).tl+fitz.Rect(char['bbox']).br)/2))
         recovered=Counter(char for row in rows for cell in row for char in str(cell or '') if not char.isspace())
-        if not source-recovered:
+        if source==recovered:
+            if detection=='ruled':
+                if backgrounds is None: backgrounds=_table_backgrounds(page)
+                geometry['cell_styles']=_cell_text_styles(blocks,rows,bounds,geometry,backgrounds)
             verified.append(dict(type=2,bbox=tuple(table.bbox),rows=rows,detection=detection,
                 cells=[tuple(cell) if cell else None for cell in table.cells],**geometry))
     table_rects=[fitz.Rect(table['bbox']) for table in verified]
@@ -294,15 +438,21 @@ def format_sheet(sheet):
         for cell in row:
             text=str(cell.value or '')
             longest=max((len(line) for line in text.splitlines()),default=0)
-            widths[cell.column]=max(widths.get(cell.column,10),min(60,longest+2))
-            cell.alignment=Alignment(vertical='top',wrap_text=True)
+            factor=max(1,(cell.font.size or 11)/11)
+            widths[cell.column]=max(widths.get(cell.column,10),min(60,math.ceil(longest*factor)+2))
+            cell.alignment=Alignment(horizontal=cell.alignment.horizontal,vertical='top',wrap_text=True)
     for column,width in widths.items(): sheet.column_dimensions[get_column_letter(column)].width=width
     for row in sheet:
-        needed=max((sum(max(1,math.ceil(len(line)/max(1,widths[cell.column]-2))) for line in str(cell.value or '').split('\n')) for cell in row),default=1)
-        # Excel cannot show more than409.5pt per row. Keeping the value is
+        needed=18
+        for cell in row:
+            factor=max(1,(cell.font.size or 11)/11)
+            lines=sum(max(1,math.ceil(len(line)*factor/max(1,widths[cell.column]-2)))
+                      for line in str(cell.value or '').split('\n'))
+            needed=max(needed,math.ceil(lines*15*factor))
+        # Excel cannot show more than 409.5pt per row. Keeping the value is
         # insufficient when a printed row silently clips most of the text.
-        if needed*15>409: raise ValueError('Uma linha excede a altura legível do Excel. Exporte este conteúdo para Word ou Markdown.')
-        sheet.row_dimensions[row[0].row].height=max(18,needed*15)
+        if needed>409: raise ValueError('Uma linha excede a altura legível do Excel. Exporte este conteúdo para Word ou Markdown.')
+        sheet.row_dimensions[row[0].row].height=needed
     sheet.sheet_properties.pageSetUpPr.fitToPage=True
     sheet.page_setup.fitToWidth=1;sheet.page_setup.fitToHeight=0
 
@@ -337,11 +487,13 @@ def _editable_structure(data, extension):
                         elif local=='tbl': counts['tables']+=1
                     elif extension=='.pptx':
                         if local=='t' and element.text: counts['text_runs']+=1
+                        elif local=='tbl': counts['tables']+=1
                         elif local=='pic': counts['pictures']+=1
                         elif local=='sp': counts['shapes']+=1
                     elif extension=='.xlsx':
                         if local=='c' and len(element): counts['value_cells']+=1
                         elif local=='f': counts['formula_cells']+=1
+                        elif local=='mergeCell': counts['merged_ranges']+=1
                     elif extension=='.odt':
                         if local in ('p','h') and ''.join(element.itertext()).strip(): counts['paragraphs']+=1
                         elif local=='table': counts['tables']+=1
@@ -351,8 +503,9 @@ def _editable_structure(data, extension):
         raise ValueError('O documento Office não contém uma estrutura válida para comparar.') from None
 
 
-def _tokens(page):
-    return Counter(re.findall(r'\w+',unicodedata.normalize('NFKC',page.get_text()).casefold()))
+def _word_sequence(page):
+    """Retain extraction order only in memory. Reports contain no source words."""
+    return re.findall(r'\w+',unicodedata.normalize('NFKC',page.get_text()).casefold())
 
 
 def _comparison_metrics(source, converted):
@@ -361,17 +514,29 @@ def _comparison_metrics(source, converted):
     for index in range(max(len(source),len(converted))):
         original=source[index] if index<len(source) else None
         result=converted[index] if index<len(converted) else None
-        for page in (original,result):
-            if page is not None and page.rect.width*page.rect.height*(96/72)**2>40_000_000:
-                raise ValueError('Uma página excede o limite de 40 milhões de pixels do relatório visual.')
-        a=_tokens(original) if original is not None else Counter();b=_tokens(result) if result is not None else Counter()
+        # A landscape / portrait pair can require a much larger RGB canvas
+        # than either individual page. Check the aligned image before rendering.
+        pair=[page.rect for page in (original,result) if page is not None]
+        canvas_width=math.ceil(max(rect.width for rect in pair)*96/72)
+        canvas_height=math.ceil(max(rect.height for rect in pair)*96/72)
+        if canvas_width*canvas_height>40_000_000:
+            raise ValueError('A comparação excede o limite de 40 milhões de pixels do relatório visual.')
+        left=_word_sequence(original) if original is not None else []
+        right=_word_sequence(result) if result is not None else []
+        a=Counter(left);b=Counter(right)
         source_words.update(a);converted_words.update(b)
         for page,fonts in ((original,source_fonts),(result,converted_fonts)):
             if page is not None:
-                fonts.update(re.sub(r'^[A-Z]{6}\+','',span['font']) for block in page.get_text('dict')['blocks'] if block['type']==0 for line in block['lines'] for span in line['spans'])
+                blocks=page.get_text('dict',flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)['blocks']
+                fonts.update(re.sub(r'^[A-Z]{6}\+','',span['font']) for block in blocks if block['type']==0 for line in block['lines'] for span in line['spans'])
         record=dict(page=index+1,source_present=original is not None,converted_present=result is not None,
             source_words=sum(a.values()),converted_words=sum(b.values()),matched_words=sum((a&b).values()))
         if original is not None and result is not None:
+            record['word_sequence_matches']=(left==right) if left or right else None
+            record['same_words_reordered']=bool(a==b and left!=right)
+            if left!=right:
+                record['first_word_difference']=next((pos for pos,(before,after) in
+                    enumerate(zip(left,right),1) if before!=after),min(len(left),len(right))+1)
             record['source_size']=[original.rect.width,original.rect.height];record['converted_size']=[result.rect.width,result.rect.height]
             record['size_difference_pt']=[round(b-a,6) for a,b in zip(record['source_size'],record['converted_size'])]
             record['page_geometry_matches']=all(abs(delta)<=0.1 for delta in record['size_difference_pt'])
@@ -397,6 +562,35 @@ def _comparison_metrics(source, converted):
         source_word_count=total,converted_word_count=sum(converted_words.values()),matched_word_count=overlap,
         source_word_recall=round(overlap/total,6) if total else None,
         font_name_differences=dict(only_source=sorted(source_fonts-converted_fonts),only_converted=sorted(converted_fonts-source_fonts)))
+
+
+def conversion_page_summary(record, difference):
+    """Bind the RGB measurement to the same pixel buffer shown in the HTML."""
+    if not record['source_present']: return '<p>Página adicional na conversão.</p>'
+    if not record['converted_present']: return '<p>Esta página está ausente na conversão.</p>'
+    histogram=difference.histogram()
+    magnitude=sum((component%256)*count for component,count in enumerate(histogram))
+    ratio=magnitude/(255*3*difference.width*difference.height)
+    record['mean_rgb_difference']=round(ratio,8)
+    record['rgb_difference_bounds_px']=difference.getbbox()
+    record['rgb_render_dpi']=96
+    if record['word_sequence_matches'] is None:
+        sequence='Sem palavras extraídas nos dois arquivos.'
+    elif record['word_sequence_matches']:
+        sequence='A sequência de palavras coincide.'
+    else:
+        sequence=('As mesmas palavras aparecem em ordem diferente.' if record['same_words_reordered']
+                  else 'A sequência de palavras mudou.')
+        sequence+=f" Primeira divergência na posição {record['first_word_difference']}."
+    color=('Sem diferença de cor detectada.' if not magnitude else
+           'Diferença média de cor abaixo de 0,01%.' if ratio<0.0001 else
+           f'Diferença média de cor de {ratio*100:.2f}%.'.replace('.',',',1))
+    geometry='O tamanho das páginas coincide.' if record['page_geometry_matches'] else 'O tamanho das páginas mudou.'
+    outside=record['text_words_outside_page']
+    overflow=(' Há uma palavra fora da página de saída.' if outside==1 else
+              f' Há {outside} palavras fora da página de saída.' if outside else '')
+    return (f"<p>Contagem de palavras · {record['source_words']} no original · {record['converted_words']} na conversão · "
+            f"{record['matched_words']} em comum</p><p>{sequence} {geometry} {color}{overflow}</p>")
 
 
 def conversion_audit(source, converted, output, options):
@@ -425,12 +619,13 @@ def conversion_audit(source, converted, output, options):
                 metrics=_comparison_metrics(original,restored),review_required=True,conformance_claim=False,
                 limitations=['Office round-trip depends on LibreOffice and installed fonts.',
                     'Office may snap custom paper dimensions to a nearby format; size differences above 0.1 pt are flagged.',
-                    'Word overlap ignores order and is not semantic equivalence.',
+                    'Word overlap counts occurrences. The separate word sequence check uses normalized extraction order, not semantic reading order.',
+                    'RGB measurements compare the displayed 96 DPI renderings, not print or ICC equivalence.',
                     'Pixel differences use page-aligned rendering and are not a fidelity score.',
                     'Text outside page bounds is reported; hidden frame overflow is not universally detectable.',
                     'Font-name changes can indicate substitution, but do not prove glyph or metric equivalence.',
                     'Editable object counts do not establish correct layout or accessibility.'])
-            engine._visual_compare(original,restored,output/'comparison.html')
+            engine._visual_compare(original,restored,output/'comparison.html',audit_pages=report['metrics']['pages'])
         _private_write(output/'report.json',_canonical(report))
         for path in output.iterdir(): os.chmod(path,0o600)
     finally: original.close()

@@ -250,7 +250,17 @@ struct ProductionToolsView: View {
             if !spots.isEmpty { summary += "\nTintas especiais nos recursos: " + spots.joined(separator: ", ") }
             if let checks = structure["pdfx_checks"] as? [String: Any], let rows = checks["checks"] as? [[String: Any]] {
                 let passed = rows.filter { $0["status"] as? String == "passed" }.count
-                summary += "\nPDF/X-3: \(passed)/\(rows.count) verificações estruturais aprovadas. Não é certificação completa."
+                summary += "\nPDF/X-3 · \(passed)/\(rows.count) verificações estruturais aprovadas. Não é certificação completa."
+                let pending = rows.filter { $0["status"] as? String != "passed" }
+                if !pending.isEmpty {
+                    summary += "\nRevisar para PDF/X-3"
+                    for row in pending.prefix(40) {
+                        let detail = String((row["detail"] as? String ?? "Revisão necessária").prefix(380))
+                        let code = row["code"] as? String ?? ""
+                        let title = ["pdfx3-declaration": "Declaração PDF/X-3", "pdf-version": "Versão do PDF"][code]
+                        summary += "\n• " + (title.map { $0 + " · " } ?? "") + detail
+                    }
+                }
             }
             if let engineering = structure["pdfe_checks"] as? [String: Any], let rows = engineering["checks"] as? [[String: Any]] {
                 let declared = engineering["identification"] as? String == "declared"

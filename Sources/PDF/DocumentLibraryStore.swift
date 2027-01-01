@@ -62,6 +62,34 @@ struct LibraryVerifiedBytes: Sendable {
     let fingerprint: String
 }
 
+struct LibraryIntegrity: Sendable {
+    var documents = 0
+    var versions = 0
+    var distinctPDFs = 0
+    var bytes: Int64 = 0
+    var protectedPDFs = 0
+}
+
+/// A local preview contains only counts and non-exported comparison data.
+/// Comparison includes changes to labels, historical revisions and settings.
+struct LibrarySyncPreview: Sendable, Equatable {
+    let folder: String
+    let localHash: String
+    let mergedHash: String
+    let manifests: Set<String>
+    let localSettings: Set<String>
+    let remoteSettings: Set<String>
+    var outgoing = Set<String>()
+    var incoming = Set<String>()
+    var downloads: Int64 = 0
+    var uploads: Int64 = 0
+    var receivedVersions = 0
+    var sentVersions = 0
+    var conflicts = 0
+    var settingsToSend: Int { localSettings.subtracting(remoteSettings).count }
+    var settingsToReceive: Int { remoteSettings.subtracting(localSettings).count }
+}
+
 struct LibrarySyncReport: Sendable {
     let received: Int
     let conflicts: Int
@@ -418,50 +446,175 @@ actor DocumentLibraryStore {
         }
     }
 
-    /// Explicit exchange only. Each complete catalog is an immutable, hashed
-    /// manifest. A provider still uploading an object is reported as incomplete;
-    /// the local catalog is left unchanged and a later retry can succeed.
-    func synchronize(with chosenFolder: URL) throws -> LibrarySyncReport {
-        let scope = chosenFolder.startAccessingSecurityScopedResource(); defer { if scope { chosenFolder.stopAccessingSecurityScopedResource() } }
-        let root = chosenFolder.standardizedFileURL.appendingPathComponent("PDF Library Exchange", isDirectory: true)
+    private func inspectRevision(_ revision: LibraryRevision, at path: URL) throws {
+        try Task.checkCancellation()
+        try autoreleasepool {
+            let bytes = try LibraryFiles.read(path, maximum: LibraryFiles.maximumPDF)
+            guard bytes.count == revision.byteCount, LibraryFiles.hash(bytes) == revision.fingerprint else { throw LibraryFailure.corrupt }
+            let info = try pdf(bytes)
+            guard info.encrypted == revision.encrypted, info.pages == revision.pages else { throw LibraryFailure.corrupt }
+        }
+    }
+
+    func verifyHistory() throws -> LibraryIntegrity {
+        try locked {
+            let catalog = try readCatalog()
+            var result = LibraryIntegrity()
+            result.documents = catalog.documents.count
+            var seen = [String:LibraryRevision]()
+            for document in catalog.documents {
+                for revision in document.revisions {
+                    try Task.checkCancellation()
+                    result.versions += 1
+                    if let existing = seen[revision.fingerprint] {
+                        guard existing.encrypted == revision.encrypted, existing.pages == revision.pages,
+                              existing.byteCount == revision.byteCount else { throw LibraryFailure.corrupt }
+                        continue
+                    }
+                    try inspectRevision(revision, at: objects.appendingPathComponent(revision.fingerprint + ".pdf"))
+                    seen[revision.fingerprint] = revision
+                    result.distinctPDFs += 1
+                    result.bytes += Int64(revision.byteCount)
+                    if revision.encrypted { result.protectedPDFs += 1 }
+                }
+            }
+            return result
+        }
+    }
+
+    private func hasManagedDirectory(_ url: URL) throws -> Bool {
+        var info = stat()
+        if lstat(url.path, &info) != 0 {
+            guard errno == ENOENT else { throw LibraryFailure.unsafePath }
+            return false
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR else { throw LibraryFailure.unsafePath }
+        return true
+    }
+
+    private func exchangeRoot(_ chosen: URL) throws -> URL {
+        try LibraryFiles.directory(chosen, create: false)
+        let root = chosen.standardizedFileURL.appendingPathComponent("PDF Library Exchange", isDirectory: true)
         let local = directory.resolvingSymlinksInPath().path, external = root.resolvingSymlinksInPath().path
         guard !external.hasPrefix(local + "/"), !local.hasPrefix(external + "/"), external != local else { throw LibraryFailure.unsafePath }
-        return try locked {
-            try LibraryFiles.directory(chosenFolder, create: false); try LibraryFiles.directory(root, create: true)
-            let remoteObjects = root.appendingPathComponent("objects"), manifests = root.appendingPathComponent("manifests"), conflicts = root.appendingPathComponent("conflicts")
-            for folder in [remoteObjects, manifests, conflicts] { try LibraryFiles.directory(folder, create: true) }
-            var catalog = try readCatalog(); let previous = catalog.documents.reduce(0) { $0 + $1.revisions.count }
-            let paths = try FileManager.default.contentsOfDirectory(at: manifests, includingPropertiesForKeys: nil)
-                .filter { !$0.lastPathComponent.hasPrefix(".") }
-            guard paths.count <= 512 else { throw LibraryFailure.syncTooLarge }
-            var totalManifestBytes = 0
-            for path in paths.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        _ = try hasManagedDirectory(root)
+        return root
+    }
+
+    /// Read all inventories and verify referenced PDFs before the first
+    /// publication. No folder, PDF, manifest or settings is written to the peer.
+    private func exchangePlan(_ root: URL) throws -> (LibrarySyncPreview, LibraryCatalog, Data, URL) {
+        let remoteObjects = root.appendingPathComponent("objects")
+        let manifests = root.appendingPathComponent("manifests")
+        let remoteSettings = root.appendingPathComponent("configurations")
+        _ = try hasManagedDirectory(remoteObjects)
+        _ = try hasManagedDirectory(root.appendingPathComponent("conflicts"))
+        let local = try readCatalog()
+        var catalog = local
+        var remoteVersions = Set<UUID>()
+        let paths: [URL] = try hasManagedDirectory(manifests) ? FileManager.default.contentsOfDirectory(at: manifests, includingPropertiesForKeys: nil)
+            .filter { !$0.lastPathComponent.hasPrefix(".") } : []
+        guard paths.count <= 512 else { throw LibraryFailure.syncTooLarge }
+        var totalManifestBytes = 0
+        for path in paths.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            try Task.checkCancellation()
+            let name = path.deletingPathExtension().lastPathComponent
+            guard path.pathExtension == "json", LibraryFiles.validHash(name) else { throw LibraryFailure.corrupt }
+            let bytes = try LibraryFiles.read(path, maximum: LibraryFiles.maximumManifest)
+            totalManifestBytes += bytes.count
+            guard totalManifestBytes <= 64 * 1_024 * 1_024 else { throw LibraryFailure.syncTooLarge }
+            guard LibraryFiles.hash(bytes) == name else { throw LibraryFailure.corrupt }
+            let incoming = try JSONDecoder().decode(LibraryCatalog.self, from: bytes); try LibraryFiles.validate(incoming)
+            for document in incoming.documents {
+                remoteVersions.formUnion(document.revisions.map(\.id))
+                if let index = catalog.documents.firstIndex(where: { $0.id == document.id }) {
+                    for revision in document.revisions {
+                        if let existing = catalog.documents[index].revisions.first(where: { $0.id == revision.id }) {
+                            guard try LibraryFiles.encode(existing) == LibraryFiles.encode(revision) else { throw LibraryFailure.corrupt }
+                        } else { catalog.documents[index].revisions.append(revision) }
+                    }
+                } else { catalog.documents.append(document) }
+            }
+            try LibraryFiles.validate(catalog)
+        }
+        for index in catalog.documents.indices {
+            if catalog.documents[index].heads.count == 1 { catalog.documents[index].preferred = catalog.documents[index].heads[0].id }
+        }
+        let encoded = try LibraryFiles.encode(catalog), manifest = manifests.appendingPathComponent(LibraryFiles.hash(encoded) + ".json")
+        let alreadyPublished = paths.contains { $0.lastPathComponent == manifest.lastPathComponent }
+        try LibraryFiles.validateManifestBudget(count: paths.count, bytes: totalManifestBytes,
+                                                 addedBytes: alreadyPublished ? 0 : encoded.count)
+        let localFiles = try hasManagedDirectory(configurationFolder) ? LibraryConfigurationFiles.files(configurationFolder) : []
+        let remoteFiles = try hasManagedDirectory(remoteSettings) ? LibraryConfigurationFiles.files(remoteSettings) : []
+        let localNames = Set(localFiles.map(\.lastPathComponent)), remoteNames = Set(remoteFiles.map(\.lastPathComponent))
+        guard localNames.union(remoteNames).count <= 128 else { throw LibraryFailure.tooLarge }
+        var settingsBytes = 0
+        for url in localFiles + remoteFiles {
+            try Task.checkCancellation()
+            let data = try LibraryConfigurationFiles.read(url).2
+            if url.deletingLastPathComponent().standardizedFileURL.path != remoteSettings.standardizedFileURL.path ||
+                    !localNames.contains(url.lastPathComponent) { settingsBytes += data.count }
+            guard settingsBytes <= LibraryConfigurationFiles.maximumTotal else { throw LibraryFailure.tooLarge }
+        }
+        let localVersions = Set(local.documents.flatMap { $0.revisions.map(\.id) })
+        var plan = LibrarySyncPreview(folder: root.standardizedFileURL.path, localHash: LibraryFiles.hash(try LibraryFiles.encode(local)),
+                                      mergedHash: LibraryFiles.hash(encoded), manifests: Set(paths.map(\.lastPathComponent)),
+                                      localSettings: localNames, remoteSettings: remoteNames)
+        plan.receivedVersions = remoteVersions.subtracting(localVersions).count
+        plan.sentVersions = localVersions.subtracting(remoteVersions).count
+        plan.conflicts = catalog.documents.filter { $0.heads.count > 1 }.count
+        var seen = [String:LibraryRevision]()
+        for document in catalog.documents {
+            for revision in document.revisions {
                 try Task.checkCancellation()
-                let name = path.deletingPathExtension().lastPathComponent
-                guard path.pathExtension == "json", LibraryFiles.validHash(name) else { throw LibraryFailure.corrupt }
-                let bytes = try LibraryFiles.read(path, maximum: LibraryFiles.maximumManifest)
-                totalManifestBytes += bytes.count
-                guard totalManifestBytes <= 64 * 1_024 * 1_024 else { throw LibraryFailure.syncTooLarge }
-                guard LibraryFiles.hash(bytes) == name else { throw LibraryFailure.corrupt }
-                let incoming = try JSONDecoder().decode(LibraryCatalog.self, from: bytes); try LibraryFiles.validate(incoming)
-                for document in incoming.documents {
-                    if let index = catalog.documents.firstIndex(where: { $0.id == document.id }) {
-                        for revision in document.revisions {
-                            if let existing = catalog.documents[index].revisions.first(where: { $0.id == revision.id }) {
-                                guard try LibraryFiles.encode(existing) == LibraryFiles.encode(revision) else { throw LibraryFailure.corrupt }
-                            } else { catalog.documents[index].revisions.append(revision) }
-                        }
-                    } else { catalog.documents.append(document) }
+                let key = revision.fingerprint
+                if let existing = seen[key] {
+                    guard existing.encrypted == revision.encrypted, existing.pages == revision.pages,
+                          existing.byteCount == revision.byteCount else { throw LibraryFailure.corrupt }
+                    continue
                 }
-                try LibraryFiles.validate(catalog)
+                seen[key] = revision
+                let localFile = objects.appendingPathComponent(key + ".pdf")
+                let remoteFile = remoteObjects.appendingPathComponent(key + ".pdf")
+                var localStat = stat(), remoteStat = stat()
+                let haveLocal = lstat(localFile.path, &localStat) == 0
+                guard haveLocal || errno == ENOENT else { throw LibraryFailure.unsafePath }
+                let haveRemote = lstat(remoteFile.path, &remoteStat) == 0
+                guard haveRemote || errno == ENOENT else { throw LibraryFailure.unsafePath }
+                guard haveLocal || haveRemote else { throw LibraryFailure.missing }
+                if haveLocal { try inspectRevision(revision, at: localFile) }
+                else { plan.incoming.insert(key); plan.downloads += Int64(revision.byteCount) }
+                if haveRemote { try inspectRevision(revision, at: remoteFile) }
+                else { plan.outgoing.insert(key); plan.uploads += Int64(revision.byteCount) }
             }
-            for index in catalog.documents.indices {
-                if catalog.documents[index].heads.count == 1 { catalog.documents[index].preferred = catalog.documents[index].heads[0].id }
+        }
+        return (plan, catalog, encoded, manifest)
+    }
+
+    func previewSync(with chosenFolder: URL) throws -> LibrarySyncPreview {
+        let scope = chosenFolder.startAccessingSecurityScopedResource()
+        defer { if scope { chosenFolder.stopAccessingSecurityScopedResource() } }
+        let root = try exchangeRoot(chosenFolder)
+        return try locked { try exchangePlan(root).0 }
+    }
+
+    /// Explicit exchange only. A change after the preview requires renewed review.
+    func synchronize(with chosenFolder: URL, reviewing approval: LibrarySyncPreview? = nil) throws -> LibrarySyncReport {
+        let scope = chosenFolder.startAccessingSecurityScopedResource()
+        defer { if scope { chosenFolder.stopAccessingSecurityScopedResource() } }
+        let root = try exchangeRoot(chosenFolder)
+        return try locked {
+            let (preview, catalog, encoded, manifest) = try exchangePlan(root)
+            guard approval == nil || approval == preview else {
+                throw SemanticEvidence.failure("Os dados mudaram desde a conferência. Compare as bibliotecas novamente antes de sincronizar.")
             }
-            let encoded = try LibraryFiles.encode(catalog), manifest = manifests.appendingPathComponent(LibraryFiles.hash(encoded) + ".json")
-            let alreadyPublished = paths.contains { $0.lastPathComponent == manifest.lastPathComponent }
-            try LibraryFiles.validateManifestBudget(count: paths.count, bytes: totalManifestBytes,
-                                                     addedBytes: alreadyPublished ? 0 : encoded.count)
+            try Task.checkCancellation()
+            try LibraryFiles.directory(root, create: true)
+            let remoteObjects = root.appendingPathComponent("objects")
+            let conflicts = root.appendingPathComponent("conflicts")
+            for folder in [remoteObjects, root.appendingPathComponent("manifests"), conflicts] {
+                try LibraryFiles.directory(folder, create: true)
+            }
             // Verify every referenced byte sequence before publishing either
             // manifest or local pointer. Object copies are safe orphaned data.
             var verified = Set<String>()
@@ -490,12 +643,12 @@ actor DocumentLibraryStore {
                     }
                 }
             }
-            let configurationsReceived = try synchronizeConfigurations(remoteRoot: root)
+            let configurationsReceived = try synchronizeConfigurations(remoteRoot: root, reviewing: preview)
             if FileManager.default.fileExists(atPath: manifest.path) {
                 guard try LibraryFiles.read(manifest, maximum: LibraryFiles.maximumManifest) == encoded else { throw LibraryFailure.corrupt }
             } else { try LibraryFiles.publish(encoded, to: manifest) }
             try commit(catalog)
-            return LibrarySyncReport(received: catalog.documents.reduce(0) { $0 + $1.revisions.count } - previous,
+            return LibrarySyncReport(received: preview.receivedVersions,
                                      conflicts: catalog.documents.filter { $0.heads.count > 1 }.count,
                                      configurationsReceived: configurationsReceived, catalog: catalog)
         }
@@ -665,11 +818,14 @@ extension DocumentLibraryStore {
     /// Receiving settings never changes UserDefaults, profiles, reading state,
     /// output folders or credentials. The settings UI must explicitly validate
     /// and apply one chosen snapshot after the transfer has completed.
-    private func synchronizeConfigurations(remoteRoot: URL) throws -> Int {
+    private func synchronizeConfigurations(remoteRoot: URL, reviewing preview: LibrarySyncPreview) throws -> Int {
         let remote = remoteRoot.appendingPathComponent("configurations", isDirectory: true)
         try LibraryFiles.directory(configurationFolder, create: true); try LibraryFiles.directory(remote, create: true)
         let localFiles = try LibraryConfigurationFiles.files(configurationFolder), remoteFiles = try LibraryConfigurationFiles.files(remote)
         let localNames = Set(localFiles.map(\.lastPathComponent)), remoteNames = Set(remoteFiles.map(\.lastPathComponent))
+        guard preview.localSettings == localNames, preview.remoteSettings == remoteNames else {
+            throw SemanticEvidence.failure("As configurações mudaram durante a sincronização. Compare as bibliotecas novamente.")
+        }
         let names = localNames.union(remoteNames).sorted()
         guard names.count <= 128 else { throw LibraryFailure.tooLarge }
         // Preflight both sides before publishing the first new snapshot. Keep

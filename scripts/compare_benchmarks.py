@@ -22,8 +22,31 @@ def load(path):
     value = json.loads(raw)
     if not isinstance(value, dict) or type(value.get('schemaVersion')) is not int or value['schemaVersion'] != 1:
         raise ValueError('Formato de benchmark incompatível.')
-    if not re.fullmatch(r'[a-f0-9]{64}', value.get('sourceSHA256', '')):
+    if not isinstance(value.get('sourceSHA256'), str) or not re.fullmatch(r'[a-f0-9]{64}', value['sourceSHA256']):
         raise ValueError('O benchmark não identifica os bytes da origem.')
+    # Swift's synthesized encoder omits nil optionals on user-supplied PDFs.
+    # Keep the SHA, page count, input byte size and hardware checks mandatory.
+    if 'fixture' not in value and isinstance(value.get('sourceName'), str) and value['sourceName'].strip():
+        value['fixture'] = None
+    if value.get('fixture') is not None and (not isinstance(value['fixture'], str) or not value['fixture'].strip()):
+        raise ValueError('A identificação da amostra de medição é inválida.')
+    for key in ('sourceBytes', 'pageCount', 'activeProcessorCount', 'physicalMemoryBytes'):
+        if type(value.get(key)) is not int or value[key] <= 0:
+            raise ValueError('O tamanho da amostra ou a capacidade informada é inválida.')
+    if 'resourcePolicyAtStart' in value and value.get('resourcePolicy') != value['resourcePolicyAtStart']:
+        raise ValueError('A política de recursos mudou durante a execução.')
+    for key in ('resourcePolicyAtStart', 'resourcePolicy'):
+        if key not in value:
+            continue
+        policy = value[key]
+        if not isinstance(policy, dict):
+            raise ValueError('Política de recursos inválida.')
+        if ('memoryPressure' in policy) != ('inferenceBatchSize' in policy):
+            raise ValueError('O registro de pressão de memória está incompleto.')
+        if 'memoryPressure' in policy:
+            if (policy['memoryPressure'] not in ('unobserved', 'normal', 'warning', 'critical')
+                    or type(policy['inferenceBatchSize']) is not int or not 1 <= policy['inferenceBatchSize'] <= 32):
+                raise ValueError('A pressão de memória ou o tamanho de lote é inválido.')
     repetitions = value.get('repetitions')
     if type(repetitions) is not int or not 2 <= repetitions <= 100:
         raise ValueError('Exija ao menos duas medições, sem contar aquecimento.')
@@ -48,6 +71,19 @@ def load(path):
         identifiers.add(metric['id'])
         if not isinstance(metric.get('detail'), str) or not metric['detail'].strip():
             raise ValueError('Uma operação não descreve o método e o alcance da medição.')
+        if 'contrastSamples' in metric or 'contrastWarmup' in metric:
+            frames = metric.get('contrastSamples')
+            if metric['id'] != 'contrast' or not isinstance(frames, list) or len(frames) != repetitions:
+                raise ValueError('As amostras de contraste estão incompletas.')
+            for frame in [metric.get('contrastWarmup'), *frames]:
+                if not isinstance(frame, dict) or frame.get('renderer') not in ('metal', 'cpu'):
+                    raise ValueError('Contexto de contraste inválido.')
+                reason = frame.get('reason')
+                if ((frame['renderer'] == 'cpu' and (not isinstance(reason, str) or not reason.strip())) or
+                        (frame['renderer'] == 'metal' and reason is not None)):
+                    raise ValueError('A justificativa do modo de contraste é inconsistente.')
+                if frame != frames[0]:
+                    raise ValueError('O modo de contraste mudou durante a execução.')
         samples = metric.get('samplesMilliseconds')
         if metric.get('error') or not isinstance(samples, list) or len(samples) != repetitions or any(type(x) not in (float, int) or not math.isfinite(x) or x <= 0 for x in samples):
             raise ValueError('Uma operação falhou ou não contém amostras positivas completas.')
@@ -75,6 +111,8 @@ def compare(baseline, candidate):
         previous = initial[current['id']]
         if previous['detail'] != current['detail']:
             raise ValueError('Comparação recusada: o método ou alcance da operação ' + current['id'] + ' mudou.')
+        if previous.get('contrastSamples') != current.get('contrastSamples'):
+            raise ValueError('Os contextos de contraste dos relatórios são diferentes.')
         before, after = median(previous['samplesMilliseconds']), median(current['samplesMilliseconds'])
         different_backend = previous.get('ocrSamples') != current.get('ocrSamples')
         results.append(dict(operation=current['id'], baseline_median_ms=before, candidate_median_ms=after,

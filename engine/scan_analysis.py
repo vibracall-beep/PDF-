@@ -13,7 +13,47 @@ import statistics
 import tempfile
 
 import fitz
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageOps
+
+
+def balance_paper(image):
+    """Flatten a measured, slowly varying paper shadow on an OCR-only copy.
+
+    Each cell estimates the bright paper behind dark lettering, not a word or
+    glyph. Reject abrupt transitions, sparse measurements and flat pages rather
+    than applying a global threshold to arbitrary pictures. The only resampling
+    of the original is for the small illumination estimate. Never warp text.
+    """
+    width, height = image.size
+    if image.mode != 'L' or min(width, height) < 320:
+        return None
+    cols, rows = (max(8, min(32, round(length / 56))) for length in image.size)
+    step = 16
+    with image.resize((cols*step, rows*step), Image.Resampling.BOX) as sample:
+        estimates = []
+        for y in range(0, sample.height, step):
+            for x in range(0, sample.width, step):
+                with sample.crop((x, y, x+step, y+step)) as patch:
+                    pixels = sorted(patch.tobytes())
+                estimates.append(pixels[step * step * 4 // 5])
+    ordered = sorted(estimates)
+    low, high = ordered[len(ordered)//10], ordered[len(ordered)*9//10]
+    if high-low < 38 or high < 150 or low < 55:
+        return None
+    # A two-tone design, a dark frame or isolated graphic is not a gradual
+    # shadow. Require intermediate paper tones and reject sudden steps.
+    middle = sum(low + (high-low)*.22 < n < high - (high-low)*.22 for n in estimates)
+    if middle < len(estimates) * .20:
+        return None
+    jumps = [abs(n-estimates[i-1]) for i,n in enumerate(estimates) if i % cols]
+    jumps += [abs(n-estimates[i-cols]) for i,n in enumerate(estimates) if i >= cols]
+    if sum(delta > 24 for delta in jumps) > .03 * len(jumps) or max(jumps) > 65:
+        return None
+    with Image.frombytes('L', (cols, rows), bytes(estimates)) as coarse:
+        with coarse.resize(image.size, Image.Resampling.BILINEAR) as paper:
+            # Expand only the distance below local paper brightness. A weak
+            # stroke remains gray, and a bright patch saturates at white.
+            return ImageChops.subtract(image, paper, scale=0.34, offset=255)
 
 
 def _number(value, name, low, high, integer=False):
@@ -217,11 +257,17 @@ def analyze(page, page_number, options, external):
         pix=page.get_pixmap(dpi=dpi,colorspace=fitz.csGRAY,alpha=False)
     finally: page.set_rotation(rotation)
     image=Image.frombytes('L',(pix.width,pix.height),pix.samples); del pix
-    image=ImageOps.autocontrast(image,cutoff=0.5)
+    original=image
+    balanced=balance_paper(original)
+    image=balanced if balanced is not None else ImageOps.autocontrast(original,cutoff=0.5)
+    original.close()
     preprocessing=dict(applied=False,rotation_degrees=0,status='disabled',original_size=list(image.size),processed_size=list(image.size))
     if correct_skew:
         original=image;image,preprocessing=deskew(original,scale,_segments,_components)
         if image is not original: original.close()
+    if balanced is not None:
+        preprocessing['paper_lighting']='local-paper-contrast'
+    del balanced
     binary=image.point(lambda value:0 if value<180 else 255)
     horizontal=_segments(binary,scale); vertical=_segments(binary,scale,vertical=True)
     # A cap keeps noisy scans from turning intersection analysis quadratic without bound.

@@ -40,6 +40,7 @@ struct LocalAIFixtureEvidence: Codable, Sendable {
     let pages: Int
 }
 struct LocalAIReport: Codable, Sendable {
+    let installedTranslation: InstalledTranslation.Probe?
     let schemaVersion: Int
     let createdAt: Date
     let status: String
@@ -111,7 +112,8 @@ struct LocalAIReport: Codable, Sendable {
             items.append(await evaluate(question, source: source, unavailable: unavailable))
         }
         let status = unavailable != nil && items.allSatisfy({ $0.status == "unavailable" }) ? "unavailable" : (items.allSatisfy({ $0.status == "passed" }) ? "sample_passed" : "sample_failed")
-        return LocalAIReport(schemaVersion: 1, createdAt: Date(), status: status,
+        let translation = try await InstalledTranslation.probe()
+        return LocalAIReport(installedTranslation: translation, schemaVersion: 1, createdAt: Date(), status: status,
             model: "Apple FoundationModels · SystemLanguageModel.default · geração local real", availabilityReason: unavailable,
             language: "pt-BR", operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString, hardware: AppleHardware.summary,
             fixtureVersion: "aurora-pt-BR-v1", documents: documents, items: items,

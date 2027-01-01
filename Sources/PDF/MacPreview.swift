@@ -428,6 +428,8 @@ enum MacPreview {
         case .production(let mode): ProductionToolsView(initialMode: mode)
         case .advanced(let mode):
             switch mode {
+            case "translation": IntelligenceView(initialMode: "translate")
+            case "performance": BenchmarkView()
             case "blank": DocumentPropertiesView(panel: .blank)
             case "properties": DocumentPropertiesView(panel: .properties)
             case "content": AdvancedContentEditorView(controller: contentController)
@@ -823,7 +825,8 @@ enum MacPreview {
         let parent = keepPanels ? destination.deletingLastPathComponent() : scratchDirectory
         let panels = parent.appendingPathComponent("DocumentPanels", isDirectory: true)
         try FileManager.default.createDirectory(at: panels, withIntermediateDirectories: false)
-        for (name, identifier) in [("blank", "pdf.blank.create"), ("properties", "pdf.properties.inspect")] {
+        for (name, identifier) in [("blank", "pdf.blank.create"), ("properties", "pdf.properties.inspect"),
+                                   ("translation", "pdf.translation.execute"), ("performance", "pdf.benchmark.execute")] {
             present(.advanced(name))
             try await capture(name, auditRequired: [identifier],
                               documentPanel: panels.appendingPathComponent(name + ".png"))

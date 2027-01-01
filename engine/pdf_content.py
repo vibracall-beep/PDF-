@@ -383,6 +383,26 @@ def _text_plan(doc, entry, internal, edit):
         line_spacing=engine.number(edit.get('line_spacing',entry.get('line_spacing',1.5)),'Espaçamento',1,3))
 
 
+def _justify_cids(stream, text, added_width, size):
+    """Stretch internal gaps of our own Identity-H text without replacing spaces.
+
+    PDF Tw does not apply to a two-byte CID space. A TJ advance after each
+    existing gap keeps the Unicode text intact, including repeated spaces.
+    Never infer a mapping from source PDF syntax. The generated stream must
+    have precisely one two-byte glyph per input character.
+    """
+    gaps=[m.end() for m in re.finditer(r'(?<=\S) +(?=\S)',text)]
+    if not gaps or added_width<=0.01: return stream
+    matches=list(re.finditer(r'\[<([a-fA-F0-9]+)>\]\s*TJ\b',stream))
+    if len(matches)!=1 or len(matches[0][1])!=4*len(text):
+        raise ValueError('O mapeamento de glifos para justificar a linha não pôde ser confirmado.')
+    glyphs=matches[0][1]
+    cuts=[0,*gaps,len(text)]
+    amount=-1000*added_width/(size*len(gaps))
+    pieces=[glyphs[4*start:4*end] for start,end in zip(cuts,cuts[1:])]
+    return stream[:matches[0].start(1)]+f'> {amount:.8f} <'.join(pieces)+stream[matches[0].end(1):]
+
+
 def _place_spaced_text(page, plan, tag):
     """Emit PDF character spacing, with wrapping measured using the same font.
 
@@ -418,21 +438,16 @@ def _place_spaced_text(page, plan, tag):
     shape=page.new_shape()
     for offset,(text,last) in enumerate(lines):
         if not text: continue
-        measured=width(text);extra=0
-        # A line wrapped by this routine can be justified with word spacing.
-        # Explicit final lines keep the same semantics as ordinary textboxes.
-        if plan['align']==3 and not last:
-            gaps=text.count(' ')
-            if gaps: extra=max(0,(rect.width-measured)/gaps)
+        measured=width(text)
         x=rect.x0+(rect.width-measured)*({0:0,1:0.5,2:1,3:0}[plan['align']])
         start=len(shape.text_cont)
         shape.insert_text((x,baseline+offset*size*plan['line_spacing']),text,fontname=name,fontsize=size,color=plan['ink'])
         own=shape.text_cont[start:]
         if own.count('BT\n')!=1: raise ValueError('O gerador de texto não forneceu um fluxo verificável.')
-        # PDF Tw affects only single-byte space encodings, while this font is
-        # emitted as a CID font. Use Tc uniformly; justified spaced lines are
-        # refused rather than falsely claiming word-space support.
-        if extra>0.01: raise ValueError('Use alinhamento à esquerda, centro ou direita com espaçamento adicional e quebra automática.')
+        if plan['align']==3 and not last:
+            # The space at the original wrap point stays searchable. It is
+            # not a word gap and must not inset the final visible glyph.
+            own=_justify_cids(own,text,rect.width-width(text.rstrip(' ')),size)
         shape.text_cont=shape.text_cont[:start]+own.replace('BT\n',f'BT\n{tracking:.8f} Tc\n',1)
     shape.commit()
 
@@ -462,7 +477,7 @@ def _place_text(page, plan, tag):
 
 def _place_text_body(page, plan, tag):
     rect=plan['rect'];spec=plan['font'];text=plan['text'];size=plan['size']
-    if plan['character_spacing']:
+    if plan['character_spacing'] or (plan['align']==3 and spec is not None and '\t' not in text):
         _prove_spaced_text(plan,tag)
         _place_spaced_text(page,plan,tag)
         return

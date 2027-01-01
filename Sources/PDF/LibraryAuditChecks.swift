@@ -257,8 +257,24 @@ enum LibraryAuditChecks {
         try require(configA.id == duplicateConfig.id, "Um snapshot de ajustes idêntico foi duplicado.")
         let secretConfiguration = await rejects { _ = try await storeA.publishConfiguration(kind: "preferences", payload: Data("{\"password\":\"must-not-persist\"}".utf8)) }
         try require(secretConfiguration, "A troca de ajustes aceitou uma chave de senha.")
-        _ = try await storeA.synchronize(with: exchange)
-        let received = try await storeB.synchronize(with: exchange)
+        let localIntegrity = try await storeA.verifyHistory()
+        try require(localIntegrity.documents == 1 && localIntegrity.distinctPDFs == 1 && localIntegrity.bytes == Int64(original.count),
+                    "A inspeção do histórico contou arquivos repetidos.")
+        let previewA = try await storeA.previewSync(with: exchange)
+        try require(previewA.uploads == Int64(original.count) && previewA.downloads == 0 &&
+                    previewA.settingsToSend == 1 && previewA.settingsToReceive == 0,
+                    "O inventário do envio está incorreto.")
+        try require(try FileManager.default.contentsOfDirectory(atPath: exchange.path).isEmpty,
+                    "A prévia modificou a pasta de troca.")
+        let staleB = try await storeB.previewSync(with: exchange)
+        _ = try await storeA.synchronize(with: exchange, reviewing: previewA)
+        let refusedStale = await rejects { _ = try await storeB.synchronize(with: exchange, reviewing: staleB) }
+        try require(refusedStale, "A sincronização aceitou uma prévia desatualizada.")
+        let previewB = try await storeB.previewSync(with: exchange)
+        try require(previewB.downloads == previewA.uploads && previewB.incoming.count == 1 &&
+                    previewB.receivedVersions == previewA.sentVersions && previewB.settingsToReceive == 1,
+                    "A prévia no outro Mac divergiu da remessa.")
+        let received = try await storeB.synchronize(with: exchange, reviewing: previewB)
         try require(received.catalog.documents.count == 1 && received.catalog.documents[0].current.labels.title == "Contrato principal", "O segundo Mac não recebeu a coleção.")
         let receivedConfiguration = try await storeB.loadConfiguration(configA)
         try require(received.configurationsReceived == 1 && receivedConfiguration == bookmarkPayload, "Os marcadores perderam integridade na transferência.")
@@ -269,7 +285,10 @@ enum LibraryAuditChecks {
         _ = try await storeA.addVersion(document: id, source: changedA)
         _ = try await storeB.addVersion(document: id, source: changedB)
         _ = try await storeA.synchronize(with: exchange)
-        let divergent = try await storeB.synchronize(with: exchange)
+        let conflictCheck = try await storeB.previewSync(with: exchange)
+        try require(conflictCheck.conflicts == 1 && conflictCheck.receivedVersions == 1 && conflictCheck.sentVersions == 1,
+                    "A prévia não avisou sobre versões divergentes.")
+        let divergent = try await storeB.synchronize(with: exchange, reviewing: conflictCheck)
         try require(divergent.conflicts == 1 && divergent.catalog.documents[0].heads.count == 2, "Versões independentes foram sobrescritas silenciosamente.")
         let resolvedA = try await storeA.synchronize(with: exchange)
         try require(resolvedA.conflicts == 1 && resolvedA.catalog.documents[0].heads.count == 2, "O conflito não chegou ao primeiro Mac.")
@@ -293,6 +312,8 @@ enum LibraryAuditChecks {
         // Tamper with an existing immutable PDF. Every read/export must reject
         // it, rather than silently repair it or publish changed content.
         try Data("%PDF-corrupt".utf8).write(to: copiedURL)
+        let damagedHistory = await rejects { _ = try await storeA.verifyHistory() }
+        try require(damagedHistory, "O histórico aceitou um objeto corrompido.")
         let corruptRead = await rejects { _ = try await storeA.verifiedURL(document: id, revision: initial.id) }
         try require(corruptRead, "Um PDF alterado passou pela verificação SHA-256.")
         let corruptCachedSearch = await rejects { _ = try await storeA.excerpts(documentIDs: [id], cancellation: NativeCancellation()) }
@@ -301,6 +322,8 @@ enum LibraryAuditChecks {
         let beforeBadSync = try LibraryFiles.read(directoryA.appendingPathComponent("current.json"), maximum: 1_024)
         let remoteObject = exchange.appendingPathComponent("PDF Library Exchange/objects/" + initial.fingerprint + ".pdf")
         try Data("%PDF-corrupt-peer".utf8).write(to: remoteObject)
+        let damagedPeer = await rejects { _ = try await storeA.previewSync(with: exchange) }
+        try require(damagedPeer, "A comparação aceitou um objeto remoto corrompido.")
         let corruptSync = await rejects { _ = try await storeA.synchronize(with: exchange) }
         try require(corruptSync, "Um objeto remoto danificado foi ignorado ou substituído silenciosamente.")
         try require(try LibraryFiles.read(directoryA.appendingPathComponent("current.json"), maximum: 1_024) == beforeBadSync, "Uma sincronização incompleta publicou outro catálogo.")

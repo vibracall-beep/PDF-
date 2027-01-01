@@ -156,7 +156,7 @@ struct BenchmarkView: View {
                 }.disabled(controller.busy || aiController.busy)
                 HStack {
                     if controller.busy { ProgressView().controlSize(.small); Button("Cancelar") { controller.cancel() } }
-                    else { Button("Medir desempenho") { controller.start(input:input,pages:pages) }.buttonStyle(.borderedProminent).disabled(aiController.busy) }
+                    else { Button("Medir desempenho") { controller.start(input:input,pages:pages) }.accessibilityIdentifier("pdf.benchmark.execute").buttonStyle(.borderedProminent).disabled(aiController.busy) }
                     if controller.report != nil { Button("Exportar relatório…") { controller.export(model: model) } }
                     Text(controller.message).font(.callout).textSelection(.enabled)
                 }
@@ -168,7 +168,7 @@ struct BenchmarkView: View {
     private var aiEvaluation: some View {
         GroupBox("Avaliar respostas da IA em português") {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Execute cinco perguntas controladas sobre dois PDFs sintéticos: fatos, falta de apoio e prazos contraditórios. O teste usa o mesmo modelo e as mesmas validações da biblioteca. Nenhum documento seu é usado.")
+                Text("Execute cinco perguntas controladas sobre dois PDFs sintéticos: fatos, falta de apoio e prazos contraditórios. O teste usa o mesmo modelo e as mesmas validações da biblioteca. Uma frase em inglês também testa os idiomas de tradução baixados no Mac. Nenhum documento seu é usado.")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
                     if aiController.busy {
@@ -181,6 +181,14 @@ struct BenchmarkView: View {
                 }
                 if !aiController.message.isEmpty { Text(aiController.message).font(.callout).textSelection(.enabled) }
                 if let report = aiController.report {
+                    if let probe = report.installedTranslation {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Label("Tradução local sem IA generativa", systemImage: "character.book.closed")
+                                .font(.headline)
+                            Text(probe.detail).font(.callout).textSelection(.enabled)
+                            if let output = probe.output { Text(output).textSelection(.enabled) }
+                        }
+                    }
                     ForEach(report.items) { item in
                         DisclosureGroup {
                             Text(item.expectation).font(.caption).foregroundStyle(.secondary)
@@ -233,6 +241,14 @@ struct BenchmarkView: View {
                         Text(String(format: "CPU do processo: %.2f ms por amostra, em média.", samples.reduce(0, +) / Double(samples.count)))
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    if let samples = metric.contrastSamples, !samples.isEmpty {
+                        let gpu = samples.filter { $0.renderer == "metal" }.count
+                        let cpu = samples.filter { $0.renderer == "cpu" }.count
+                        Text("Contextos usados para o contraste da primeira página · Metal \(gpu) · CPU \(cpu)").font(.caption)
+                        if let reason = samples.compactMap(\.reason).first {
+                            Text(reason).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     if let samples = metric.ocrSamples, !samples.isEmpty {
                         let apple = samples.filter { $0.backend == "apple-vision" }.count
                         let compatibility = samples.filter { $0.backend == "tesseract" }.count
@@ -249,6 +265,19 @@ struct BenchmarkView: View {
                     Text("Medições independentes").font(.headline)
                     Text(evidence.gpuDescription)
                     Text(evidence.modelDescription)
+                    if let topics = evidence.topics {
+                        Text(topics.summary)
+                        Text("Core ML no modo adaptativo · \(topics.batchCalls.reduce(0, +)) lotes · \(topics.individualCalls.reduce(0, +)) chamadas individuais · \(topics.fallbackCounts.reduce(0, +)) falhas de lote recuperadas.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let unified = evidence.unifiedMemory,
+                       let recommended = evidence.metalRecommendedBytes, recommended > 0,
+                       let allocated = evidence.metalAllocatedBytesAtEnd {
+                        let recommendedMiB = recommended / 1_048_576
+                        let allocatedMiB = allocated / 1_048_576
+                        Text("Memória \(unified ? "unificada" : "dedicada") · Metal recomenda até \(recommendedMiB) MiB. O processo usava \(allocatedMiB) MiB em recursos Metal ao final da medição.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }.font(.callout).textSelection(.enabled)
             }
             Text(report.methodology).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)

@@ -126,6 +126,42 @@ def prepare_print(source, output, options):
         save(document, output)
 
 
+def _print_boundaries(document, inspection, snapshot, folder):
+    """Give the writer explicit geometry without expanding hidden margins."""
+    from pdf_engine import _separate_page_aliases
+    if len(document) != len(inspection['pages']):
+        raise ValueError('Os leitores de impressão divergiram na quantidade de páginas.')
+    changes = []
+    for index, item in enumerate(inspection['pages']):
+        boundaries = item['page_boxes']
+        boxes = boundaries['declared']
+        if any(issue != 'missing-final-box' for issue in boundaries['issues']):
+            raise ValueError(f'Confira as caixas de corte, arte e sangria da página {index+1} antes de preparar PDF/X.')
+        # A crop without trim is the only visible target on this page. A
+        # separate bleed region alone does not tell us where to trim it.
+        final = boxes.get('TrimBox') or boxes.get('ArtBox')
+        if final is None:
+            final = boxes.get('CropBox') or boxes['MediaBox']
+            if 'BleedBox' in boxes and boxes['BleedBox'] != final:
+                raise ValueError(f'Defina o corte da página {index+1}. A sangria isolada não determina o tamanho final.')
+            if 'CropBox' in boxes or 'BleedBox' in boxes:
+                changes.append((index, 'TrimBox', final))
+        if 'BleedBox' not in boxes and final != boxes['MediaBox']:
+            # Do not synthesize printable bleed from content outside the crop.
+            changes.append((index, 'BleedBox', final))
+    if not changes:
+        return snapshot
+    _separate_page_aliases(document)
+    for index, name, coords in changes:
+        # The inspector gives default PDF user-space coordinates including a
+        # possible nonzero MediaBox origin. Do not convert them a second time.
+        literal = '[' + ' '.join(format(n, '.10f') for n in coords) + ']'
+        document.xref_set_key(document[index].xref, name, literal)
+    prepared = folder / 'bounded.pdf'
+    document.save(prepared)
+    return prepared
+
+
 def pdfx(source, output, options):
     from pdf_engine import open_pdf, _external
     from print_inspection import read_cmyk_profile, inspect_structure, UNSAFE_RESOURCE_FINDINGS
@@ -147,11 +183,16 @@ def pdfx(source, output, options):
             raise ValueError('Não foi possível inspecionar com segurança a estrutura da origem. Repare uma cópia com a ferramenta Reparar PDF e revise o diagnóstico antes de preparar PDF/X.') from exc
         if any(item['code'] in UNSAFE_RESOURCE_FINDINGS for item in source_inspection['findings']):
             raise ValueError('A origem contém perfil ICC não inspecionado ou recurso de impressão inválido, por limite ou formato não suportado. A conversão não foi executada. Repare uma cópia e revise o diagnóstico de impressão antes de preparar PDF/X.')
+        folder = Path(temporary)
         with open_pdf(snapshot, options.get('password', '')) as document:
-            if document.metadata.get('encryption'):
+            if source_inspection['encrypted'] or document.metadata.get('encryption'):
                 raise ValueError('PDF/X não permite criptografia. Desbloqueie uma cópia explicitamente.')
             page_count = len(document)
-        folder = Path(temporary)
+            print_source = _print_boundaries(document, source_inspection, snapshot, folder)
+        if print_source != snapshot:
+            staged = inspect_structure(print_source)
+            if len(staged['pages']) != page_count or any(item['code'] in UNSAFE_RESOURCE_FINDINGS for item in staged['findings']):
+                raise ValueError('Não foi possível conferir a cópia de trabalho antes da conversão PDF/X.')
         icc = folder / 'output.icc'; icc.write_bytes(data)
         # Hex strings avoid interpreting paths or labels as PostScript code.
         path_hex = str(icc).encode('utf-8').hex()
@@ -170,9 +211,10 @@ def pdfx(source, output, options):
 ''', encoding='ascii')
         _external([executable, '-dBATCH', '-dNOPAUSE', '-dSAFER', '-dPDFX=3', '-dPDFXCompatibilityPolicy=2',
                    '-sDEVICE=pdfwrite', '-dCompatibilityLevel=1.3', '-dEmbedAllFonts=true',
+                   '-dPreserveAnnots=false',
                    '-sColorConversionStrategy=CMYK', '-sProcessColorModel=DeviceCMYK',
                    '-sOutputICCProfile=' + str(icc), '--permit-file-read=' + str(icc),
-                   '-sOutputFile=' + str(output), str(definition), str(snapshot)], timeout=300)
+                   '-sOutputFile=' + str(output), str(definition), str(print_source)], timeout=300)
         with fitz.open(output) as result:
             intent = result.xref_get_key(result.pdf_catalog(), 'OutputIntents')
             metadata = result.xref_get_key(-1, 'Info')

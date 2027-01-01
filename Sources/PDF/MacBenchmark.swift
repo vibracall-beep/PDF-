@@ -34,6 +34,8 @@ struct BenchmarkMetric: Codable, Identifiable, Sendable {
     let samplesMilliseconds:[Double]
     let detail:String
     let error:String?
+    var contrastWarmup: ContrastEvidence? = nil
+    var contrastSamples: [ContrastEvidence]? = nil
     var ocrWarmup: OCRBenchmarkEvidence? = nil
     var ocrSamples: [OCRBenchmarkEvidence]? = nil
     var processCPUMilliseconds: [Double]? = nil
@@ -173,9 +175,15 @@ struct BenchmarkReport: Codable, Sendable {
         if let first = document.page(at:0) {
             let raster = first.thumbnail(of:NSSize(width:1200,height:1600),for:.cropBox)
             if let image = raster.cgImage(forProposedRect:nil,context:nil,hints:nil) {
-                try record("contrast","Processar imagem","Core Image com contexto Metal quando disponível; mesma primeira página.") {
-                    let enhanced = try GPUImageProcessor.enhance(image)
-                    guard enhanced.width == image.width,enhanced.height == image.height else { throw failure("O processamento alterou as dimensões.") }
+                var paths: [ContrastEvidence] = []
+                try record("contrast","Processar imagem","Core Image na primeira página com contexto Metal ou CPU, conforme os recursos disponíveis.") {
+                    let frame = try GPUImageProcessor.render(image)
+                    guard frame.image.width == image.width,frame.image.height == image.height else { throw failure("O processamento alterou as dimensões.") }
+                    paths.append(frame.evidence)
+                }
+                if let index = metrics.lastIndex(where: { $0.id == "contrast" }) {
+                    metrics[index].contrastWarmup = paths.first
+                    metrics[index].contrastSamples = Array(paths.dropFirst())
                 }
                 if includeOCR {
                     var evidence: [OCRBenchmarkEvidence] = []

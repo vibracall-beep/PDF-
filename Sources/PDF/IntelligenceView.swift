@@ -276,6 +276,18 @@ struct LocalIntelligenceView: View {
     @State private var status = ""
     @State private var working = false
     @State private var language = "inglês"
+    @State private var useInstalled = true
+    @State private var fromCode = "en-US"
+    @State private var toCode = "pt-BR"
+    @State private var protectValues = true
+    @State private var guardResultNumbers = true
+    private var showingTranslation: Bool {
+        (mode == "translate" || mode == "summary") && translation && !result.isEmpty
+    }
+    private var pendingNumericCheck: Bool {
+        showingTranslation && guardResultNumbers && !changedValuePages.isEmpty
+    }
+    @State private var changedValuePages = Set<Int>()
     @State private var progress = 0.0
     @State private var operation: Task<Void, Never>?
     @State private var translation = false
@@ -319,6 +331,15 @@ struct LocalIntelligenceView: View {
             if working {
                 HStack { ProgressView(value: progress); Button("Cancelar") { operation?.cancel() } }
             }
+            if showingTranslation && !changedValuePages.isEmpty {
+                let labels = changedValuePages.sorted().prefix(12).map { String($0) }.joined(separator: ", ")
+                Label("Confira os números, datas e percentuais nas páginas " + labels +
+                      (changedValuePages.count > 12 ? "…" : ".") + " A mudança pode ser apenas de formatação.", systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+                if pendingNumericCheck && !working {
+                    Button("Conferi os valores e quero permitir a exportação do texto em PDF") { guardResultNumbers = false }
+                }
+            }
             if !status.isEmpty { Text(status).font(.caption).textSelection(.enabled) }
             if !retrievalMethod.isEmpty { Text(retrievalMethod).font(.caption).foregroundStyle(.secondary) }
             if mode == "chat" { chatResults }
@@ -326,6 +347,7 @@ struct LocalIntelligenceView: View {
             else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        if !result.isEmpty { Text(translation ? "Tradução" : "Resumo").font(.headline) }
                         Text(result.isEmpty ? "Abra um PDF no leitor e escolha uma ação." : result).textSelection(.enabled)
                         references(resultReferences, sourceKey: resultSourceKey)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
@@ -337,12 +359,12 @@ struct LocalIntelligenceView: View {
                 Menu("Exportar…") {
                     Button("Texto (.txt)") { export(type: .plainText, fileExtension: "txt") }
                     Button("Markdown (.md)") { export(type: .plainText, fileExtension: "md") }
-                    Button("PDF (.pdf)") { export(type: .pdf, fileExtension: "pdf") }
+                    Button("PDF (.pdf)") { export(type: .pdf, fileExtension: "pdf") }.disabled(pendingNumericCheck)
                 }.disabled(exportText.isEmpty || working)
             }
             if let saved { Button("Mostrar arquivo exportado") { NSWorkspace.shared.activateFileViewerSelecting([saved]) } }
         }.padding(28).onAppear { memory.prepare(key: documentKey) }
-            .onChange(of: documentKey) { _, key in operation?.cancel(); memory.prepare(key: key); result = ""; status = ""; foundSources = []; resultReferences = []; retrievalMethod = "" }
+            .onChange(of: documentKey) { _, key in operation?.cancel(); memory.prepare(key: key); result = ""; status = ""; foundSources = []; resultReferences = []; retrievalMethod = ""; changedValuePages = []; saved = nil }
             .onDisappear { operation?.cancel() }
     }
 
@@ -351,15 +373,51 @@ struct LocalIntelligenceView: View {
             if mode == "summary" {
                 Button("Resumir documento") { generate(translation: false) }.disabled(working || model.document == nil)
             } else {
-                HStack {
-                    TextField("Idioma de destino", text: $language).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
-                    Button(preserveLayout ? "Traduzir PDF" : "Traduzir texto") { if preserveLayout { translateLayout() } else { generate(translation: true) } }
-                        .disabled(working || model.busy || model.document == nil || language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                Toggle("Preservar posições dos blocos e imagens", isOn: $preserveLayout).disabled(working)
+                translationControls
                 if preserveLayout { Text("Fontes podem ser substituídas. O tamanho é reduzido até 8 pontos para caber; o arquivo não é criado se um bloco não couber. Revise o layout final.").font(.caption).foregroundStyle(.secondary) }
             }
         }
+    }
+
+    private var translationControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Motor de tradução", selection: $useInstalled) {
+                Text("Idiomas instalados no Mac").tag(true)
+                Text("Apple Intelligence").tag(false)
+            }.pickerStyle(.segmented)
+            HStack {
+                if useInstalled {
+                    Picker("De", selection: $fromCode) {
+                        ForEach(InstalledTranslation.languages) { Text($0.title).tag($0.id) }
+                    }.accessibilityLabel("Idioma do original")
+                    Button {
+                        let old = fromCode
+                        fromCode = toCode
+                        toCode = old
+                    } label: { Image(systemName: "arrow.left.arrow.right") }
+                        .help("Inverter idiomas").accessibilityLabel("Inverter idiomas")
+                    Picker("Para", selection: $toCode) {
+                        ForEach(InstalledTranslation.languages) { Text($0.title).tag($0.id) }
+                    }.accessibilityLabel("Idioma de destino")
+                } else {
+                    TextField("Idioma de destino", text: $language).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
+                }
+                Button(preserveLayout ? "Traduzir PDF" : "Traduzir texto") {
+                    if preserveLayout { translateLayout() } else { generate(translation: true) }
+                }
+                .accessibilityIdentifier("pdf.translation.execute")
+                .disabled(model.busy || model.document == nil || (useInstalled ? fromCode == toCode :
+                        (!hasGenerator || language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
+            }
+            if useInstalled {
+                Text(fromCode == toCode ? "Escolha idiomas diferentes." : "Tradução local com os idiomas já baixados e compatíveis com este Mac. Selecione o idioma predominante do original.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if !hasGenerator {
+                Text("Apple Intelligence indisponível. Você pode usar os idiomas instalados no Mac.").font(.caption)
+            }
+            Toggle("Preservar posições dos blocos e imagens", isOn: $preserveLayout)
+            Toggle("Revisar mudanças em números e percentuais antes de gerar o PDF", isOn: $protectValues)
+        }.disabled(working)
     }
 
     private var chatControls: some View {
@@ -473,6 +531,10 @@ struct LocalIntelligenceView: View {
     private func export(type: UTType, fileExtension: String) {
         guard ApplicationWork.isAcceptingWork else { return }
         guard !working else { return }
+        guard type != .pdf || !pendingNumericCheck else {
+            status = "Confira os valores sinalizados antes de exportar a tradução em PDF."
+            return
+        }
         let toolName = mode == "chat" ? "Conversa com IA" : mode == "quiz" ? "Questões com IA" : translation ? "Tradução" : "Resumo"
         guard let destination = NativeOutput.destination(model: model, toolName: toolName, extension: fileExtension) else { return }
         let text = exportText
@@ -684,10 +746,13 @@ struct LocalIntelligenceView: View {
         guard let document = model.document, let source = model.savedDocumentURL ?? model.url else { return }
         guard !document.isEncrypted, !document.isLocked else { status = "Desbloqueie uma cópia explicitamente antes de traduzir um PDF protegido."; return }
         guard !model.hasUnsavedChanges else { status = "Salve e abra uma cópia das alterações do leitor antes de traduzir o layout."; return }
-        guard case .available = SystemLanguageModel.default.availability else { status = "Apple Intelligence não está disponível neste Mac."; return }
+        guard useInstalled || hasGenerator else { status = "Escolha a tradução com os idiomas instalados no Mac."; return }
         guard let destination = NativeOutput.destination(model: model, toolName: "Tradução", originalURL: source) else { return }
         let targetLanguage = String(language.prefix(80))
         let key = documentKey
+        changedValuePages = []
+        guardResultNumbers = protectValues
+        retrievalMethod = useInstalled ? "Tradução local com os idiomas do macOS" : "Tradução com Apple Intelligence"
         working = true; translation = true; progress = 0; result = ""; status = "Lendo blocos do documento…"; saved = nil; resultReferences = []; resultSourceKey = key
         operation = ApplicationTask.start {
             defer { working = false; operation = nil }
@@ -695,6 +760,8 @@ struct LocalIntelligenceView: View {
                 try Task.checkCancellation()
                 // Freeze the exact reader revision before suspending for extraction or
                 // generation. The path on disk may have been replaced since opening.
+                guard documentKey == key else { throw CancellationError() }
+                let offline = useInstalled ? try await InstalledTranslation.open(from: fromCode, to: toCode) : nil
                 guard documentKey == key else { throw CancellationError() }
                 let snapshot = try await TranslationSourceSnapshot.capture(document: document)
                 var handedToEngine = false
@@ -708,13 +775,23 @@ struct LocalIntelligenceView: View {
                     status = "Traduzindo bloco \(index + 1) de \(blocks.count), página \(block.page)…"
                     var translated: [String] = []
                     for chunk in IntelligenceText.chunks(block.text) {
+                        try Task.checkCancellation()
+                        if let offline {
+                            translated.append(try await offline.translate(chunk))
+                            continue
+                        }
                         let session = LanguageModelSession(instructions: GroundedPrompt.trust + "\nTraduza somente o texto das fontes, sem comentários nem formatação Markdown adicional. Preserve nomes, números, códigos e unidades.")
                         let excerpt = SourceExcerpt(id: block.id, page: block.page, text: chunk)
                         let response = try await session.respond(to: "Traduza integralmente para \(targetLanguage).\n" + (try GroundedPrompt.data([excerpt])))
                         try Task.checkCancellation()
                         translated.append(try IntelligenceText.validatedResponse(response.content))
                     }
+                    try Task.checkCancellation()
+                    guard documentKey == key else { throw CancellationError() }
                     let text = translated.joined(separator: "\n")
+                    if InstalledTranslation.valuesDiffer(source: block.text, target: text) {
+                        changedValuePages.insert(block.page)
+                    }
                     edits.append(["id": block.id, "source_sha256": block.source_sha256, "page": block.page, "rect": block.rect, "text": text,
                                   "font_size": block.font_size, "color": block.color, "source_text": block.text])
                     completed.append("### Página \(block.page) · bloco \(index + 1)\n\n" + text)
@@ -725,6 +802,10 @@ struct LocalIntelligenceView: View {
                 try Task.checkCancellation()
                 guard documentKey == key else { throw CancellationError() }
                 guard !model.busy else { status = "Outro processamento está em curso. As traduções de texto foram preservadas para exportação; execute novamente quando terminar."; return }
+                if guardResultNumbers && !changedValuePages.isEmpty {
+                    status = "PDF não criado. Confira as páginas sinalizadas na tradução em texto e compare com a fonte."
+                    return
+                }
                 // Completion owns the private input until the engine finishes or
                 // refuses the job; cancellation of generation removes it above.
                 handedToEngine = true
@@ -742,7 +823,7 @@ struct LocalIntelligenceView: View {
         NSApp.keyWindow?.makeFirstResponder(nil)
         guard let document = model.document else { return }
         let extractOnly = !translation && (preferExtracts || !hasGenerator)
-        if translation && !hasGenerator {
+        if translation && !useInstalled && !hasGenerator {
             status = "A tradução precisa do modelo do Apple Intelligence instalado e habilitado no Mac."
             return
         }
@@ -751,6 +832,9 @@ struct LocalIntelligenceView: View {
         let needsSnapshot = model.hasUnsavedChanges || document.isEncrypted || sourceURL == nil
         let targetLanguage = String(language.prefix(80))
         let key = documentKey
+        changedValuePages = []
+        guardResultNumbers = protectValues
+        retrievalMethod = translation ? (useInstalled ? "Tradução local com os idiomas do macOS" : "Tradução com Apple Intelligence") : ""
         self.translation = translation
         working = true; result = ""; status = "Preparando leitura do documento…"; progress = 0; saved = nil; resultReferences = []; resultSourceKey = key
         operation = ApplicationTask.start {
@@ -777,6 +861,7 @@ struct LocalIntelligenceView: View {
                     progress = 1
                     return
                 }
+                let offline = translation && useInstalled ? try await InstalledTranslation.open(from: fromCode, to: toCode) : nil
                 var responses: [String] = []
                 for (index, chunk) in chunks.enumerated() {
                     try Task.checkCancellation()
@@ -784,19 +869,27 @@ struct LocalIntelligenceView: View {
                     let page = IntelligenceText.sourcePage(in: chunk) ?? 1
                     let body = chunk.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).dropFirst().joined(separator: "\n")
                     let excerpt = SourceExcerpt(id: "p\(page)-resumo\(index + 1)", page: page, text: body)
-                    let instructions = GroundedPrompt.trust + (translation ? "\nRetorne apenas a tradução completa do texto das fontes." : "\nRetorne somente JSON: {\"supported\":true,\"answer\":\"resumo em até cinco tópicos curtos\",\"citations\":[{\"excerpt\":\"ID exato da fonte\",\"quote\":\"frase literal de pelo menos 12 caracteres que sustenta o resumo\"}]}. Se não houver conteúdo factual suficiente, supported deve ser false e citations vazio.")
-                    let session = LanguageModelSession(instructions: instructions)
-                    let prompt = translation
-                        ? "Traduza integralmente este trecho para \(targetLanguage). Preserve marcações de página. Retorne somente a tradução."
-                        : "Resuma o trecho em português. Preserve fatos, conclusões e valores; cite somente a fonte fornecida."
-                    let response = try await session.respond(to: prompt + (try GroundedPrompt.data([excerpt])))
+                    let responseBody: String
+                    if let offline {
+                        responseBody = try await offline.translate(body)
+                    } else {
+                        let instructions = GroundedPrompt.trust + (translation ? "\nRetorne apenas a tradução completa do texto das fontes." : "\nRetorne somente JSON: {\"supported\":true,\"answer\":\"resumo em até cinco tópicos curtos\",\"citations\":[{\"excerpt\":\"ID exato da fonte\",\"quote\":\"frase literal de pelo menos 12 caracteres que sustenta o resumo\"}]}. Se não houver conteúdo factual suficiente, supported deve ser false e citations vazio.")
+                        let session = LanguageModelSession(instructions: instructions)
+                        let prompt = translation
+                            ? "Traduza integralmente este trecho para \(targetLanguage). Preserve marcações de página. Retorne somente a tradução."
+                            : "Resuma o trecho em português. Preserve fatos, conclusões e valores; cite somente a fonte fornecida."
+                        let response = try await session.respond(to: prompt + (try GroundedPrompt.data([excerpt])))
+                        responseBody = response.content
+                    }
                     try Task.checkCancellation()
                     guard documentKey == key else { throw CancellationError() }
                     if translation {
-                        responses.append(try IntelligenceText.validatedResponse(response.content))
+                        let translated = try IntelligenceText.validatedResponse(responseBody)
+                        if InstalledTranslation.valuesDiffer(source: body, target: translated) { changedValuePages.insert(page) }
+                        responses.append(translated)
                         resultReferences.append(SourceReference(excerpt: excerpt.id, page: page, quote: String(body.prefix(240))))
                     } else {
-                        let answer = try IntelligenceText.decodeJSON(response.content, as: GroundedAnswer.self)
+                        let answer = try IntelligenceText.decodeJSON(responseBody, as: GroundedAnswer.self)
                         let context = SemanticContext(excerpts: [excerpt], method: "Leitura sequencial")
                         let (text, references) = try answer.validated(in: context)
                         responses.append(text); resultReferences.append(contentsOf: references)
@@ -948,6 +1041,7 @@ struct TranslationLayoutBlock: Codable {
     }
     @MainActor static func runAuditChecks() throws {
         try TranslationSourceSnapshot.runAuditChecks()
+        try InstalledTranslation.audit()
         let original: [String: Any] = ["id": "p1-b0", "source_sha256": String(repeating: "a", count: 64),
             "page": 1, "rect": [20.0, 30.0, 300.0, 90.0], "text": "Ação e\u{301} preservada",
             "font_size": 12, "color": "#102030"]

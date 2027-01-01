@@ -3,6 +3,64 @@ import CoreImage
 import CoreML
 import Metal
 
+/// Both paths evaluate the same eight distinct texts with one warm-up pair.
+/// Their execution order alternates to reduce a systematic warm-cache advantage.
+struct TopicThroughput: Codable, Sendable {
+    let inputsPerSample: Int
+    let serialMilliseconds: [Double]
+    let adaptiveMilliseconds: [Double]
+    let batchCalls: [Int]
+    let individualCalls: [Int]
+    let fallbackCounts: [Int]
+
+    var summary: String {
+        let divisor = Double(max(1, serialMilliseconds.count))
+        let serial = serialMilliseconds.reduce(0, +) / divisor
+        let adaptive = adaptiveMilliseconds.reduce(0, +) / divisor
+        return String(format: "Classificação de %d trechos por rodada. Média individual em sequência de %.3f ms e média adaptativa de %.3f ms para o mesmo conjunto.", inputsPerSample, serial, adaptive)
+    }
+
+    static func measure(classifier: DocumentTopicModel, repetitions: Int, check: () throws -> Void) throws -> TopicThroughput {
+        let texts = DocumentTopicModel.examples.map { $0.0 }
+        let expected = DocumentTopicModel.examples.map { $0.1 }
+        var serial: [Double] = [], adaptive: [Double] = []
+        var batches: [Int] = [], singles: [Int] = [], fallbacks: [Int] = []
+        for index in 0...repetitions {
+            for grouped in [index % 2 == 0, index % 2 != 0] {
+                try check()
+                let start = DispatchTime.now().uptimeNanoseconds
+                let output: [DocumentTopicModel.Prediction?]
+                if grouped {
+                    let report = try classifier.predictMany(texts, check: check)
+                    output = report.predictions
+                    if index > 0 {
+                        batches.append(report.batchCalls)
+                        singles.append(report.individualCalls)
+                        fallbacks.append(report.batchFallbacks)
+                    }
+                } else {
+                    output = try texts.map { text in
+                        try check()
+                        return try classifier.predict(text)
+                    }
+                }
+                let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+                guard output.count == texts.count, output.compactMap({ $0?.title }) == expected,
+                      elapsed.isFinite, elapsed >= 0 else {
+                    throw SemanticEvidence.failure("As categorias do teste de classificação local mudaram.")
+                }
+                if index > 0 {
+                    if grouped { adaptive.append(elapsed) }
+                    else { serial.append(elapsed) }
+                }
+            }
+        }
+        return TopicThroughput(inputsPerSample: texts.count, serialMilliseconds: serial,
+                               adaptiveMilliseconds: adaptive, batchCalls: batches,
+                               individualCalls: singles, fallbackCounts: fallbacks)
+    }
+}
+
 /// Measurements are separate from PDF operation latency. No percentage of
 /// Neural Engine utilization is inferred from availability or elapsed time.
 struct ComputeEvidence: Codable, Sendable {
@@ -12,6 +70,10 @@ struct ComputeEvidence: Codable, Sendable {
     let predictionMilliseconds: [Double]
     let neuralEngineUtilizationMeasured: Bool
     let input: String
+    var topics: TopicThroughput? = nil
+    var unifiedMemory: Bool? = nil
+    var metalRecommendedBytes: UInt64? = nil
+    var metalAllocatedBytesAtEnd: UInt64? = nil
     var gpuDescription: String {
         guard !gpuMilliseconds.isEmpty else { return unavailableReason ?? "Sem medição Metal." }
         return String(format: "Tempo da GPU no filtro de contraste de 1.024 × 1.024 pixels, média de %.3f ms.", gpuMilliseconds.reduce(0,+) / Double(gpuMilliseconds.count))
@@ -24,6 +86,11 @@ struct ComputeEvidence: Codable, Sendable {
     }
 
     static func run(repetitions: Int, check: () throws -> Void) throws -> ComputeEvidence {
+        guard (1...10).contains(repetitions) else {
+            throw SemanticEvidence.failure("A medição admite de 1 a 10 repetições.")
+        }
+        try check()
+        try GPUImageProcessor.verifyFallback()
         let ane = MLComputeDevice.allComputeDevices.contains { device in
             if case .neuralEngine(_) = device { return true }
             return false
@@ -40,9 +107,11 @@ struct ComputeEvidence: Codable, Sendable {
             }
             if i > 0 { predictions.append(elapsed) }
         }
+        let throughput = try TopicThroughput.measure(classifier: classifier, repetitions: repetitions, check: check)
+        let gpu = AppleHardware.metalDevice
         var samples: [Double] = []
         var reason: String?
-        if let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+        if let device = gpu, let queue = device.makeCommandQueue(),
            let space = CGColorSpace(name: CGColorSpace.sRGB) {
             let size = 1024
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: size, height: size, mipmapped: false)
@@ -87,8 +156,12 @@ struct ComputeEvidence: Codable, Sendable {
                 }
             } else { reason = "Não foi possível reservar a textura de medição." }
         } else { reason = "Medição indisponível neste dispositivo Metal." }
+        try check()
         return ComputeEvidence(gpuMilliseconds: reason == nil ? samples : [], unavailableReason: reason,
             neuralEngineAvailable: ane, predictionMilliseconds: predictions, neuralEngineUtilizationMeasured: false,
-            input: "CIColorControls 1024x1024 RGBA8 + DocumentTopic v1, uma execução prévia para aquecimento.")
+            input: "CIColorControls 1024x1024 RGBA8 + DocumentTopic v1. Uma execução prévia para aquecimento e oito temas distintos nas duas rotas de classificação.",
+            topics: throughput, unifiedMemory: gpu?.hasUnifiedMemory,
+            metalRecommendedBytes: gpu?.recommendedMaxWorkingSetSize,
+            metalAllocatedBytesAtEnd: gpu.map { UInt64(max(0, $0.currentAllocatedSize)) })
     }
 }

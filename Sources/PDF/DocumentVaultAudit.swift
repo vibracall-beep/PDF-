@@ -111,7 +111,8 @@ enum DocumentVaultAudit {
         phase("changed and truncated archive refusal")
         let corrupted = root.appendingPathComponent("Incompleto.pdfcofre")
         var changed = sealed
-        changed[changed.index(before: changed.endIndex)] ^= 0x01
+        let tail = changed.index(before: changed.endIndex)
+        changed[tail] ^= 0x01
         try NativeOutput.write(changed, to: corrupted)
         try expect(rejected { _ = try LocalDocumentVault.unlock(corrupted, password: temporaryPhrase) },
                    "Um cofre modificado foi aceito.")

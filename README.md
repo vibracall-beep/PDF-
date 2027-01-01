@@ -1,12 +1,22 @@
 # PDF
 
+Aplicativo nativo em português para Mac Apple Silicon com macOS 26 ou posterior. A versão **0.8.0, compilação 8** tem 73 ferramentas e leitor permanente. Preserva os 71 cartões da base de dezembro, acrescenta **Novo PDF em branco** e **Propriedades e privacidade**, amplia os fluxos PDF/A, inclui leitura por trechos sem IA generativa e corrige controles de acessibilidade.
+
+## Instalação e resultados da versão 0.8
+
+A [verificação da compilação 8](docs/VALIDACAO-08.md) reúne as instruções de instalação, o código de integridade do ZIP e os resultados por ambiente. Para a conta autorizada, basta o arquivo `Instalar-PDF-Mac.zip` no rascunho da versão. O pacote inclui o aplicativo e suas dependências. A assinatura é ad hoc, sem notarização da Apple.
+
+O mesmo binário passou no macOS 26.7.3 e no macOS 27.0.1 em máquinas virtuais M1. Os [limites documentados](docs/REVISAO-ESCOPO-08.md) incluem validação física em M4 e posteriores, revisão humana de acessibilidade, modelos da Apple e serviços externos.
+
+## Histórico das versões anteriores
+
 Aplicativo nativo macOS, em português, com **71 ferramentas e leitor permanente**, SwiftUI/PDFKit e Liquid Glass. Preserva as 54 ferramentas anteriores e amplia edição, conversões, biblioteca, automação e produção de documentos.
 
 **Revisão 0.7 em validação:** a nova auditoria reproduziu dados residuais em tags e anexos após usar **Ocultar PDF** na versão 0.6. A aparência ocultada dessa versão não comprova a remoção desses dados. A correção e os demais resultados da revisão estão na [auditoria 0.7](docs/AUDITORIA-0.7.md) e na [matriz por ferramenta](docs/MATRIZ-0.7.md); a aprovação histórica abaixo não se transfere automaticamente ao código novo.
 
 **A matriz nativa e a compatibilidade do pacote da versão 0.6 foram aprovadas.** O mesmo binário do macOS 26 foi instalado e executado no macOS 27, incluindo sua interface real. O instalador está disponível ao proprietário autenticado no [rascunho privado da entrega](https://github.com/vibracall-beep/PDF-/releases/tag/untagged-46d8b6e9889cc9181621), com [instruções por comando](docs/INSTALACAO.md). A auditoria mantém requisitos parcialmente atendidos e ensaios dependentes de M4 físico, modelo Apple ou serviço externo. Veja a [matriz das 17 ampliações](docs/AMPLIACOES-2026-10.md); não há afirmação de ausência universal de erros ou superioridade comprovada a concorrentes.
 
-## Estado verificável
+### Verificações da versão 0.6
 
 - **Implementação:** catálogo com 71 entradas, mantendo todos os 54 IDs anteriores. Leitor com abas, comparação lado a lado, pesquisa, miniaturas, marcadores, anotações e recuperação.
 - **Matriz nativa aprovada:** `437a8f4`, [40137438618](https://github.com/vibracall-beep/PDF-/actions/runs/40137438618). Cada Mac aprovou 490 dos 491 métodos Python; um caso depende de `/dev/full` do Linux. Os 41 grupos nativos passaram em nove execuções por sistema. Compilação, isolamento, primeira instalação, atualização, recusa de checksum incorreto e preservação da configuração de controle passaram. [Originais e contagens](docs/evidencias/437a8f4/README.md).
@@ -26,6 +36,8 @@ Esta é uma **captura real do binário `437a8f4` produzido no macOS 26 e instala
 O ambiente oferece busca, favoritos, categorias, nomes e ícones personalizados, ordem e visibilidade de ferramentas, aparência, densidade, opções de leitura e saída. A ampliação inclui arraste com alternativa por teclado, atalhos editáveis com verificação de conflitos, paleta de comandos e perfis de trabalho. Animações acompanham as mudanças e respeitam Reduzir Movimento. Veja [PERSONALIZACAO.md](docs/PERSONALIZACAO.md) e a [matriz atual](docs/AMPLIACOES-2026-10.md).
 
 ## Instalação
+
+**Para a compilação 8, use o [guia da versão 0.8](docs/VALIDACAO-08.md).** Os procedimentos abaixo registram a instalação histórica e o fluxo de desenvolvimento.
 
 O alvo é Mac Apple Silicon com macOS 26 ou posterior, incluindo M4 e superiores. Não exige assinatura paga de desenvolvedor Apple; a assinatura é **ad hoc, sem notarização Apple**. As políticas do Gatekeeper permanecem ativas.
 

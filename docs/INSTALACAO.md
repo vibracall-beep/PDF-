@@ -1,5 +1,9 @@
 # Instalação do PDF por comando
 
+**Para a versão 0.8.0, compilação 8, siga o [guia atualizado](VALIDACAO-08.md)**. O arquivo `Instalar-PDF-Mac.zip` contém o programa e o comando de instalação. Os códigos de integridade, o rascunho e os comandos antigos abaixo pertencem à versão anterior.
+
+## Instalação histórica e recuperação
+
 **Correção 0.7 em validação:** a auditoria encontrou dados residuais em tags e anexos depois de usar Ocultar PDF na versão 0.6. Não considere a aparência ocultada como confirmação de remoção desses dados. A [auditoria atual](AUDITORIA-0.7.md) registra a correção e sua validação; o pacote histórico abaixo ainda não contém as alterações 0.7.
 
 **Estado da versão 0.6:** os pacotes de `437a8f4` passaram na matriz [40137438618](https://github.com/vibracall-beep/PDF-/actions/runs/40137438618), nos dois sistemas, incluindo isolamento, primeira instalação, atualização, recusa de checksum incorreto e preservação da configuração de controle. [Originais e contagens](evidencias/437a8f4/README.md). O mesmo tar do macOS 26 também passou no macOS 27, sem recompilar, com runtime isolado e interface instalada: [40141728214](https://github.com/vibracall-beep/PDF-/actions/runs/40141728214), [evidências do teste cruzado](evidencias/cross-437a8f4/README.md). A [entrega privada](https://github.com/vibracall-beep/PDF-/releases/tag/untagged-46d8b6e9889cc9181621) foi retida e conferida na execução [40143091839](https://github.com/vibracall-beep/PDF-/actions/runs/40143091839); está disponível ao proprietário autenticado, sem publicação pública. [Procedência e checksums](evidencias/delivery-437a8f4/README.md). Consulte [VALIDACAO.md](VALIDACAO.md) para o estado de cada etapa.
@@ -13,7 +17,7 @@
 
 Não é necessária assinatura paga de desenvolvedor Apple. A assinatura é **ad hoc, sem Developer ID nem notarização Apple**. O instalador mantém Gatekeeper, TLS e verificação de assinaturas ativos. Pode ser necessária a autorização normal do macOS, inclusive para executar o runtime antes da ativação do aplicativo. A cadeia específica de download no navegador, aplicação de quarentena e primeira execução não foi exercitada no GitHub Actions; não há promessa de instalação silenciosa em qualquer política de segurança.
 
-## Instalar o pacote validado
+## Instalar o pacote histórico da versão 0.6
 
 Abra a [release em rascunho privado](https://github.com/vibracall-beep/PDF-/releases/tag/untagged-46d8b6e9889cc9181621) no navegador, autenticado com a conta proprietária do repositório. Baixe **`install-binary.sh`** e **`PDF-arm64.tar.gz`**, mantendo esses nomes em **Downloads**, sem extrair o tar. A release também conserva fontes, manifestos, licenças e evidências; não é preciso baixar os 71 arquivos para instalar. Os downloads retidos não dependem da expiração dos artefatos do GitHub Actions.
 

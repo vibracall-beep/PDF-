@@ -1,8 +1,5 @@
 name: Portable binary compatibility from macOS 26 to 27
 on:
-  push:
-    branches: ['codex/pdf-08-validacao-integral']
-    paths: ['.github/workflows/portable-compatibility.yml']
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -22,13 +19,12 @@ permissions:
   actions: read
 jobs:
   compatible-binary:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.repository == 'vibracall-beep/PDF-' && github.ref == 'refs/heads/codex/pdf-08-validacao-integral' && github.actor == github.repository_owner && github.event.before == '01f6d40578ebb3da4d29609263839e14465c6b55')
     runs-on: xcode-27
     timeout-minutes: 60
     env:
-      PDF_SOURCE_RUN_ID: ${{ inputs.source_run_id || '53046272963' }}
-      PDF_SOURCE_COMMIT: ${{ inputs.source_commit || '01f6d40578ebb3da4d29609263839e14465c6b55' }}
-      PDF_EXPECTED_SHA: ${{ inputs.expected_sha256 || 'f4a960e688141dbe768cc66de6588aa8862d012f0db0979e8b58d987ecf16718' }}
+      PDF_SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+      PDF_SOURCE_COMMIT: ${{ inputs.source_commit }}
+      PDF_EXPECTED_SHA: ${{ inputs.expected_sha256 }}
     steps:
       - name: Check out this validation control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -48,7 +44,7 @@ jobs:
       - name: Check out only the authenticated source commit for installation checks
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.source_commit || '01f6d40578ebb3da4d29609263839e14465c6b55' }}
+          ref: ${{ inputs.source_commit }}
           path: source
           persist-credentials: false
       - name: Download the exact approved same-repository artifact
@@ -59,7 +55,7 @@ jobs:
           path: ${{ runner.temp }}/PDF-source-binary
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ inputs.source_run_id || '53046272963' }}
+          run-id: ${{ inputs.source_run_id }}
       - name: Verify the independent hash and both internal and published evidence
         run: |
           python3 compatibility-control/diagnostics/portable_compatibility.py archive \

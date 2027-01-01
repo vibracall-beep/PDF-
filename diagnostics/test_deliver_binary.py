@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -187,6 +188,55 @@ class DeliveryTests(unittest.TestCase):
         api = api or self.api
         return gate.deliver(api, '123', api.commit, api.sha, '456', api.control, self.root / name,
                             policy=gate.lifecycle.POLICY)
+
+    def test_control_binding_requires_exact_history_and_unchanged_product(self):
+        folder = self.root / 'history'
+        folder.mkdir()
+        def git(*args):
+            return subprocess.check_output(['git', '-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid',
+                                            *args], cwd=folder, stderr=subprocess.DEVNULL).strip().decode()
+        def revision(name):
+            file = folder / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text('fixture')
+            git('add', name)
+            git('commit', '-qm', name)
+            return git('rev-parse', 'HEAD')
+        git('init', '-q')
+        source = revision('Sources/App.swift')
+        cross = revision('.github/workflows/portable-compatibility.yml')
+        control = revision('diagnostics/deliver_binary.py')
+        original = subprocess.run
+        def here(*args, **kwargs):
+            return original(*args, cwd=folder, **kwargs)
+        with patch.object(gate.subprocess, 'run', side_effect=here):
+            self.assertEqual(gate.verified_control(source, cross, control), control)
+            for values in ((source, control, cross), (cross, source, control), ('HEAD', cross, control)):
+                with self.assertRaises(gate.evidence.EvidenceFailure):
+                    gate.verified_control(*values)
+        for name in ('diagnostics/mac_installer.py', 'scripts/install-binary.sh', 'Sources/Extra.swift'):
+            git('checkout', '-q', '--detach', control)
+            other = revision(name)
+            with patch.object(gate.subprocess, 'run', side_effect=here):
+                with self.assertRaisesRegex(gate.evidence.EvidenceFailure, 'beyond delivery controls'):
+                    gate.verified_control(source, cross, other)
+
+    def test_bound_draft_keeps_tested_source_and_checks_target_on_resume(self):
+        api = self.api
+        control = 'f' * 40
+        def run(name):
+            return gate.deliver(api, '123', api.commit, api.sha, '456', api.control, self.root / name,
+                                policy=gate.lifecycle.POLICY, control=control)
+        with patch.object(gate, 'verified_control', return_value=control) as verified:
+            result = run('first')
+            verified.assert_called_once_with(api.commit, api.control, control)
+            self.assertTrue(api.release['draft'])
+            self.assertEqual(api.release['target_commitish'], control)
+            self.assertIn(api.commit, api.release['body'])
+            self.assertEqual(result['archiveSHA256'], api.sha)
+            api.release['target_commitish'] = api.commit
+            with self.assertRaises(gate.evidence.EvidenceFailure):
+                run('second')
 
     def test_draft_rejects_missing_changed_and_uninstalled_owner_zip(self):
         for index,(key,value) in enumerate((('sha256','1'*64),('launcherSHA256','3'*64),('archiveSHA256','f'*64),

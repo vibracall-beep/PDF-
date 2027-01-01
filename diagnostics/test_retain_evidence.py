@@ -238,6 +238,18 @@ class EvidenceRetentionTests(unittest.TestCase):
                                     (routes[1], 'application/vnd.github+json'),
                                     (routes[2], 'application/octet-stream')])
 
+    def test_rejected_metadata_exposes_only_endpoint_class_and_code(self):
+        api = object.__new__(gate.GitHub)
+        api.environment = os.environ.copy()
+        api.arguments = lambda *args: [sys.executable, '-c',
+            'import sys;print("private URL");sys.stderr.write("sensitive (HTTP 403)");sys.exit(1)']
+        for route, method, phase in (('/releases', 'POST', 'draft creation'),
+                                    ('/releases?private', 'GET', 'release lookup'),
+                                    ('/actions/runs/123', 'GET', 'run lookup')):
+            with self.assertRaises(gate.EvidenceFailure) as caught:
+                api.json(route, method)
+            self.assertEqual(str(caught.exception), 'GitHub rejected ' + phase + ' (HTTP 403).')
+
     def test_http_failure_reports_only_status_origin_host_and_exit_without_raw_stderr(self):
         api = object.__new__(gate.GitHub); api.environment = os.environ.copy()
         private = 'https://storage.invalid/file?sig=secret-token'

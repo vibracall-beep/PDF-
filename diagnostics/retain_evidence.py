@@ -149,10 +149,17 @@ class GitHub:
             data = json.dumps(payload).encode()
         try:
             result = subprocess.run(arguments, input=data, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, env=self.environment, timeout=90)
+                                    stderr=subprocess.PIPE, env=self.environment, timeout=90)
         except (OSError, subprocess.SubprocessError):
             raise EvidenceFailure('GitHub metadata request could not complete.') from None
-        require(result.returncode == 0, 'GitHub metadata request was rejected.')
+        if result.returncode:
+            # Restrict error output to fixed endpoint classes and an HTTP status.
+            # Never echo response bodies, tokens, identifiers, or signed URLs.
+            status = re.search(rb'\bHTTP\s+([1-5][0-9]{2})\b', result.stderr[:MAX_DIAGNOSTIC])
+            code = status.group(1).decode('ascii') if status else 'unknown'
+            phase = ('draft creation' if route == '/releases' and method == 'POST'
+                     else 'release lookup' if route.startswith('/releases') else 'run lookup')
+            raise EvidenceFailure('GitHub rejected ' + phase + ' (HTTP ' + code + ').')
         require(len(result.stdout) <= MAX_JSON, 'GitHub metadata exceeded the evidence limit.')
         try:
             return json.loads(result.stdout)

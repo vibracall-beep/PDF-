@@ -392,10 +392,46 @@ def prepare(api, origins, directory):
     return {'files': files, 'records': records, 'plan': plan, 'original': original, 'provenance': provenance}
 
 
-def publish_draft(api, prepared, directory, source_id, commit, cross_id, cross_commit, sha):
+def verified_control(commit, cross_commit, control):
+    """Only the checked-out delivery revision may host a control-bound draft.
+
+    The source and cross-test SHAs still bind every input, manifest and receipt.
+    Refuse unrelated history and any difference to product, packaging or tests
+    outside the exact controllers below, even when a binary digest is unchanged.
+    """
+    for value in (commit, cross_commit, control):
+        require(isinstance(value, str) and re.fullmatch('[0-9a-f]{40}', value),
+                'Full control identity required.')
+    permitted = {'.github/workflows/portable-compatibility.yml',
+                 '.github/workflows/deliver-binary.yml',
+                 'diagnostics/deliver_binary.py', 'diagnostics/test_deliver_binary.py',
+                 'diagnostics/retain_evidence.py', 'diagnostics/test_retain_evidence.py'}
+
+    def git(*args):
+        result = subprocess.run(['git', '--no-replace-objects', *args], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=45)
+        require(result.returncode == 0, 'Could not verify delivery lineage.')
+        return result.stdout
+
+    require(git('rev-parse', 'HEAD').strip() == control.encode('ascii'),
+            'Checked-out revision differs from delivery target.')
+    for before, after in ((commit, cross_commit), (cross_commit, control)):
+        git('merge-base', '--is-ancestor', before, after)
+        changed = git('diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', before, after, '--')
+        paths = {p.decode('utf-8') for p in changed.split(b'\0') if p}
+        require(paths <= permitted, 'The release target differs beyond delivery controls.')
+    return control
+
+
+def publish_draft(api, prepared, directory, source_id, commit, cross_id, cross_commit, sha, *, control=None):
     # This operation creates/completes a draft only. No public-publish operation exists.
+    target = commit if control is None else verified_control(commit, cross_commit, control)
     tag = 'delivery-' + commit[:12] + '-' + source_id + '-' + cross_id
     body = description(source_id, commit, cross_id, cross_commit, sha)
+    if control is not None:
+        body += ('\n\nO rascunho aponta para o controle de distribuição \x60' + target
+                 + '\x60. Os arquivos do aplicativo e do instalador são idênticos aos da origem \x60'
+                 + commit + '\x60. Os testes e o pacote pertencem à origem.')
     if mac_installer.NAME in prepared['records']:
         body = ('**Instalação em um único download**\n\nBaixe apenas \x60' + mac_installer.NAME
                 + '\x60, confira o SHA-256 e extraia a pasta inteira. Abra \x60Instalar-PDF.command\x60. '
@@ -404,9 +440,9 @@ def publish_draft(api, prepared, directory, source_id, commit, cross_id, cross_c
     matches = [item for item in api.listing('/releases') if item.get('tag_name') == tag]
     require(len(matches) <= 1, 'Ambiguous existing delivery drafts.')
     release = matches[0] if matches else api.json('/releases', 'POST', {
-        'tag_name': tag, 'target_commitish': commit, 'name': 'PDF · pacote para instalação · ' + source_id,
+        'tag_name': tag, 'target_commitish': target, 'name': 'PDF · pacote para instalação · ' + source_id,
         'body': body, 'draft': True, 'prerelease': True, 'make_latest': 'false'})
-    evidence.validate_release(release, tag, commit, body)
+    evidence.validate_release(release, tag, target, body)
     route = '/releases/' + str(release['id'])
     records, files = prepared['records'], prepared['files']
     assets = api.listing(route + '/assets', maximum=1000)
@@ -419,7 +455,7 @@ def publish_draft(api, prepared, directory, source_id, commit, cross_id, cross_c
         evidence.verify_asset_bytes(api, asset, records[asset['name']], scratch, MAX_ARCHIVE, LARGE_TIMEOUT)
     parts = {part['name']: part for part in prepared['plan']['parts']}
     for name, record in records.items():
-        evidence.validate_release(api.json(route), tag, commit, body)
+        evidence.validate_release(api.json(route), tag, target, body)
         if name in by_name:
             continue
         temporary = name not in files
@@ -435,39 +471,40 @@ def publish_draft(api, prepared, directory, source_id, commit, cross_id, cross_c
             api.upload(tag, path, timeout=LARGE_TIMEOUT)
         finally:
             if temporary: path.unlink(missing_ok=True)
-    evidence.validate_release(api.json(route), tag, commit, body)
+    evidence.validate_release(api.json(route), tag, target, body)
     final = api.listing(route + '/assets', maximum=1000)
     require(len(final) == len(records) and {item.get('name') for item in final} == set(records),
             'Draft delivery inventory is incomplete.')
     for asset in final:
         evidence.verify_asset_bytes(api, asset, records[asset['name']], scratch, MAX_ARCHIVE, LARGE_TIMEOUT)
-    evidence.validate_release(api.json(route), tag, commit, body)
+    evidence.validate_release(api.json(route), tag, target, body)
     return {'releaseID': release['id'], 'tag': tag, 'draft': True, 'verifiedAssets': len(records),
             'archiveSHA256': sha, 'sourceRunID': int(source_id), 'crossRunID': int(cross_id),
             'binaryChecksPassed': True, 'deliveryPolicy': lifecycle.POLICY,
             'windowLifecycleChecksPassed': True, 'limitations': LIMITATIONS}
 
 
-def deliver(api, source_id, commit, expected_sha, cross_id, cross_commit, directory, *, policy):
+def deliver(api, source_id, commit, expected_sha, cross_id, cross_commit, directory, *, policy, control=None):
     # No fallback based on version strings or missing artifacts: old evidence
     # remains historical and cannot silently satisfy this new delivery policy.
     require(policy == lifecycle.POLICY, 'The explicit window-lifecycle-v1 delivery policy is required.')
     origins = collect_origins(api, source_id, commit, expected_sha, cross_id, cross_commit)
     print('Authenticated source and cross-platform runs:', source_id, cross_id, flush=True)
     prepared = prepare(api, origins, directory)
-    return publish_draft(api, prepared, directory, source_id, commit, cross_id, cross_commit, expected_sha)
+    return publish_draft(api, prepared, directory, source_id, commit, cross_id, cross_commit, expected_sha, control=control)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', required=True, type=Path)
     parser.add_argument('--policy', required=True, choices=(lifecycle.POLICY,))
+    parser.add_argument('--bind-delivery-control', action='store_true')
     args = parser.parse_args()
     try:
         result = deliver(evidence.GitHub(os.environ['GITHUB_REPOSITORY']), os.environ['PDF_SOURCE_RUN_ID'],
                          os.environ['PDF_SOURCE_COMMIT'], os.environ['PDF_EXPECTED_SHA'],
                          os.environ['PDF_CROSS_RUN_ID'], os.environ['PDF_CROSS_CONTROL_COMMIT'], args.directory,
-                         policy=args.policy)
+                         policy=args.policy, control=os.environ['GITHUB_SHA'] if args.bind_delivery_control else None)
         if os.environ.get('GITHUB_OUTPUT'):
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 output.write('release_id=' + str(result['releaseID']) + '\nrelease_tag=' + result['tag']

@@ -9,6 +9,7 @@ on:
       - 'scripts/**'
       - 'tests/**'
       - '.github/workflows/pdf-diagnostics.yml'
+      - '.github/workflows/macos.yml'
 permissions:
   contents: read
 jobs:

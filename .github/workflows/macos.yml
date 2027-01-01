@@ -22,7 +22,9 @@ jobs:
     # Keep the established macOS 26 image as a compatibility check.
     strategy:
       fail-fast: false
-      max-parallel: 2
+      # Request the second macOS host only after the first is released.
+      # Both jobs and all evidence must still belong to this same attempt.
+      max-parallel: 1
       matrix:
         runner: [macos-26, xcode-27]
     runs-on: ${{ matrix.runner }}

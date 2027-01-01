@@ -83,6 +83,21 @@ jobs:
           codesign --verify --strict "$app"
           python3 scripts/run-with-timeout.py --seconds 90 --sample-on-timeout -- \
             "$app/Contents/MacOS/PDF" --compute-audit
+      - name: Repeat the native preview and vault lifecycle before installation
+        id: review
+        if: ${{ !cancelled() && steps.window_early.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          python3 scripts/run-with-timeout.py --seconds 150 --sample-on-timeout -- \
+            "$RUNNER_TEMP/PDF-window-lifecycle/early/PDF.app/Contents/MacOS/PDF" --review-audit \
+            2>&1 | tee "$RUNNER_TEMP/review-audit.log"
+      - name: Retain the early review log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: PDF-review-audit-${{ matrix.runner }}
+          path: ${{ runner.temp }}/review-audit.log
+          if-no-files-found: ignore
       - name: Install native PDF structural checker
         id: qpdf
         if: ${{ !cancelled() && steps.compile.outcome == 'success' && steps.window_early.outcome == 'success' }}
@@ -96,7 +111,7 @@ jobs:
         id: install
         # Product OCR requires the installed local runtime. Both pre-activation
         # and post-activation checks remain mandatory inside the installer.
-        if: ${{ !cancelled() && steps.integrity.outcome == 'success' && steps.compile.outcome == 'success' && steps.window_early.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.integrity.outcome == 'success' && steps.compute.outcome == 'success' && steps.review.outcome == 'success' && steps.compile.outcome == 'success' && steps.window_early.outcome == 'success' }}
         env:
           PDF_INSTALL_DIR: ${{ runner.temp }}/pdf-installed
           CG_PDF_VERBOSE: '1'

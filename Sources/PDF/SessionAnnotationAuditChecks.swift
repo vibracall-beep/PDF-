@@ -504,6 +504,7 @@ import SwiftUI
               let serialized = CGPDFDocument(provider), let serializedPage = serialized.page(at: 1), let pageDictionary = serializedPage.dictionary else {
             throw NSError(domain: "PDF.QuadPointsAudit", code: 3)
         }
+        defer { withExtendedLifetime((serialized,serializedPage,provider,bytes)) {} }
         var annotations: CGPDFArrayRef?
         try require(CGPDFDictionaryGetArray(pageDictionary, "Annots", &annotations), "O PDF salvo não contém as anotações de geometria.")
         guard let annotations else { throw NSError(domain: "PDF.QuadPointsAudit", code: 4) }

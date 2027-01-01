@@ -41,13 +41,16 @@ struct VaultDocument: Identifiable, Sendable {
               !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             throw VaultFailure.invalidFile
         }
-        guard !data.isEmpty, let provider = CGDataProvider(data: data as CFData),
-              let doc = CGPDFDocument(provider), !doc.isUnlocked || doc.numberOfPages > 0 else {
-            throw VaultFailure.invalidPDF
-        }
+        guard !data.isEmpty, data.count <= LocalDocumentVault.maximum,
+              let provider = CGDataProvider(data: data as CFData),
+              let doc = CGPDFDocument(provider) else { throw VaultFailure.invalidPDF }
+        defer { withExtendedLifetime((doc, provider, data)) {} }
+        let unlocked = doc.isUnlocked
+        let count = unlocked ? doc.numberOfPages : 0
+        guard !unlocked || count > 0 else { throw VaultFailure.invalidPDF }
         self.name = name
         self.data = data
-        self.pages = doc.isUnlocked ? doc.numberOfPages : 0
+        self.pages = count
         self.digest = LibraryFiles.hash(data)
     }
 
@@ -55,9 +58,13 @@ struct VaultDocument: Identifiable, Sendable {
     /// or indexing pipelines and never activate embedded PDF links or scripts.
     func preview(page: Int) throws -> CGImage {
         try Task.checkCancellation()
-        guard (1...max(pages, 1)).contains(page), pages > 0,
+        guard page > 0, page <= pages,
               let provider = CGDataProvider(data: data as CFData),
-              let doc = CGPDFDocument(provider), doc.isUnlocked,
+              let doc = CGPDFDocument(provider) else { throw VaultFailure.unavailablePage }
+        // A page can lazily resolve objects via its parent *during* drawing.
+        // ARC may otherwise end the document lifetime after page(at:).
+        defer { withExtendedLifetime((doc, provider, data)) {} }
+        guard doc.isUnlocked, doc.numberOfPages == pages,
               let source = doc.page(at: page) else { throw VaultFailure.unavailablePage }
         let rect = source.getBoxRect(.cropBox).standardized
         guard rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite,
@@ -76,6 +83,7 @@ struct VaultDocument: Identifiable, Sendable {
         image.fill(frame)
         image.concatenate(source.getDrawingTransform(.cropBox, rect: frame, rotate: 0, preserveAspectRatio: true))
         image.drawPDFPage(source)
+        image.flush()
         try Task.checkCancellation()
         guard let output = image.makeImage() else { throw VaultFailure.unavailablePage }
         return output
@@ -109,21 +117,24 @@ struct LocalDocumentVault: Sendable {
               !normalized.utf8.contains(0), Set(normalized.filter { !$0.isWhitespace }).count >= 6 else {
             throw VaultFailure.invalidPassword
         }
-        var utf8 = Data(normalized.utf8)
+        // CommonCrypto consumes the normalized UTF-8 byte count, excluding
+        // the C terminator. Keep the version 1 parameters and byte order.
+        guard salt.count == 16 else { throw VaultFailure.format }
+        let saltBytes = [UInt8](salt)
         var material = Data(count: 32)
-        defer {
-            utf8.resetBytes(in: 0..<utf8.count)
-            material.resetBytes(in: 0..<material.count)
-        }
+        defer { material.resetBytes(in: material.startIndex..<material.endIndex) }
         try Task.checkCancellation()
-        let status = material.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
-            utf8.withUnsafeBytes { (secret: UnsafeRawBufferPointer) in
-                salt.withUnsafeBytes { (saltBytes: UnsafeRawBufferPointer) in
-                    CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),
-                        secret.bindMemory(to: Int8.self).baseAddress!, secret.count,
-                        saltBytes.bindMemory(to: UInt8.self).baseAddress!, saltBytes.count,
+        let byteCount = normalized.utf8.count
+        let status = try normalized.withCString { passwordBytes in
+            try saltBytes.withUnsafeBufferPointer { saltBuffer in
+                try material.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+                    let output = raw.bindMemory(to: UInt8.self)
+                    guard let saltPointer = saltBuffer.baseAddress, let keyPointer = output.baseAddress,
+                          output.count == 32 else { throw VaultFailure.unavailable }
+                    return CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),
+                        passwordBytes, byteCount, saltPointer, saltBuffer.count,
                         CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), 600_000,
-                        output.bindMemory(to: UInt8.self).baseAddress!, output.count)
+                        keyPointer, output.count)
                 }
             }
         }
@@ -133,20 +144,23 @@ struct LocalDocumentVault: Sendable {
     }
 
     private static func randomSalt() throws -> Data {
-        var bytes = Data(count: 16)
-        let status = bytes.withUnsafeMutableBytes { raw in
-            SecRandomCopyBytes(kSecRandomDefault, raw.count, raw.baseAddress!)
+        var bytes = [UInt8](repeating: 0, count: 16)
+        let status = try bytes.withUnsafeMutableBufferPointer { buffer in
+            guard let pointer = buffer.baseAddress else { throw VaultFailure.unavailable }
+            return SecRandomCopyBytes(kSecRandomDefault, buffer.count, pointer)
         }
         guard status == errSecSuccess else { throw VaultFailure.unavailable }
-        return bytes
+        return Data(bytes)
     }
 
     private static func encode(_ documents: [VaultDocument]) throws -> Data {
         guard (1...maxCount).contains(documents.count) else { throw VaultFailure.tooLarge }
         var payload = Data()
         func appendLength(_ length: Int) {
-            var big = UInt32(length).bigEndian
-            withUnsafeBytes(of: &big) { payload.append(contentsOf: $0) }
+            payload.append(UInt8(truncatingIfNeeded: length >> 24))
+            payload.append(UInt8(truncatingIfNeeded: length >> 16))
+            payload.append(UInt8(truncatingIfNeeded: length >> 8))
+            payload.append(UInt8(truncatingIfNeeded: length))
         }
         appendLength(documents.count)
         for item in documents {
@@ -162,14 +176,15 @@ struct LocalDocumentVault: Sendable {
     }
 
     private static func decode(_ payload: Data) throws -> [VaultDocument] {
-        var cursor = 0
+        guard payload.count <= maximum else { throw VaultFailure.tooLarge }
+        var cursor = payload.startIndex
         func length() throws -> Int {
-            guard payload.count - cursor >= 4 else { throw VaultFailure.format }
+            guard payload.endIndex - cursor >= 4 else { throw VaultFailure.format }
             defer { cursor += 4 }
             return payload[cursor..<(cursor + 4)].reduce(0) { $0 * 256 + Int($1) }
         }
         func slice(_ size: Int) throws -> Data {
-            guard size > 0, size <= payload.count - cursor else { throw VaultFailure.format }
+            guard size > 0, size <= payload.endIndex - cursor else { throw VaultFailure.format }
             defer { cursor += size }
             return payload.subdata(in: cursor..<(cursor + size))
         }
@@ -184,7 +199,7 @@ struct LocalDocumentVault: Sendable {
             }
             documents.append(try VaultDocument(name: name, data: slice(size)))
         }
-        guard cursor == payload.count else { throw VaultFailure.format }
+        guard cursor == payload.endIndex else { throw VaultFailure.format }
         return documents
     }
 
@@ -261,10 +276,14 @@ struct LocalDocumentVault: Sendable {
 
     private static func open(_ data: Data, using key: SymmetricKey, location: URL) throws -> Self {
         try Task.checkCancellation()
+        guard data.count > headerLength + 28, data.count <= maximum + headerLength + 28,
+              data.starts(with: magic) else { throw VaultFailure.format }
+        let header = Data(data.prefix(headerLength))
+        let combined = Data(data.dropFirst(headerLength))
         let payload: Data
         do {
-            let box = try AES.GCM.SealedBox(combined: Data(data.dropFirst(headerLength)))
-            payload = try AES.GCM.open(box, using: key, authenticating: data.prefix(headerLength))
+            let box = try AES.GCM.SealedBox(combined: combined)
+            payload = try AES.GCM.open(box, using: key, authenticating: header)
         } catch { throw VaultFailure.unlock }
         try Task.checkCancellation()
         let documents = try decode(payload)
@@ -273,7 +292,7 @@ struct LocalDocumentVault: Sendable {
 
     static func unlock(_ url: URL, password: String) throws -> Self {
         let file = try authenticatedFile(at: url)
-        let salt = file.subdata(in: magic.count..<headerLength)
+        let salt = Data(file.dropFirst(magic.count).prefix(16))
         return try open(file, using: derive(password, salt: salt), location: url)
     }
 

@@ -122,7 +122,8 @@ final class OCRPagePipeline: @unchecked Sendable {
                               let opened = CGPDFDocument(provider), !opened.isEncrypted else { throw Self.failure() }
                         document = opened
                     }
-                    guard let page = document?.page(at: index) else { throw Self.failure() }
+                    guard let owner = document, let page = owner.page(at: index) else { throw Self.failure() }
+                    defer { withExtendedLifetime(owner) {} }
                     return try draw(page, index: index, ahead: true, cache: cache)
                 }
             }

@@ -134,6 +134,7 @@ private final class StabilitySession: @unchecked Sendable {
         guard bytes == original, let document = PDFDocument(data: bytes), document.pageCount == 2,
               let input = CGDataProvider(data: bytes as CFData), let graphics = CGPDFDocument(input),
               graphics.numberOfPages == 2 else { throw RecoveryError.invalidRecord }
+        defer { withExtendedLifetime((graphics,input,bytes)) {} }
         let producer = OCRPagePipeline(data: bytes, cancellation: token)
         defer { producer.drain() }
         var cache = PDFBoundedCache<OCRPageKey, CGImage>()

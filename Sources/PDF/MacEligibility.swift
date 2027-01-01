@@ -33,7 +33,7 @@ enum MacEligibility {
         guard processor.range(of: #"^Apple M[0-9]+ \(Virtual\)$"#, options: .regularExpression) != nil,
               args.count > 1, !args.contains("--benchmark-input") else { return false }
         switch args[1] {
-        case "--compute-audit", "--smoke-test": return args.count == 2
+        case "--compute-audit", "--review-audit", "--smoke-test": return args.count == 2
         case "--render-preview", "--render-appearance-preview", "--window-lifecycle-audit",
              "--ai-audit", "--vision-audit", "--stress-audit": return args.count == 3 && !args[2].hasPrefix("-")
         case "--benchmark": return args.count == 5 && args[3] == "--benchmark-pages" && ["100","500","1000","10000"].contains(args[4])

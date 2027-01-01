@@ -104,7 +104,7 @@ enum VaultTouchID {
         let secret = try sender.sharedSecretFromKeyAgreement(with: recipient)
         let wrapper = wrappingKey(secret, identity: identity)
         var material = key.withUnsafeBytes { Data($0) }
-        defer { material.resetBytes(in: 0..<material.count) }
+        defer { material.resetBytes(in: material.startIndex..<material.endIndex) }
         guard material.count == 32,
               let box = try AES.GCM.seal(material, using: wrapper, authenticating: Data(identity.utf8)).combined else {
             throw VaultFailure.biometric
@@ -118,7 +118,7 @@ enum VaultTouchID {
         let wrapper = wrappingKey(try agreement(peer), identity: identity)
         let box = try AES.GCM.SealedBox(combined: record.box)
         var material = try AES.GCM.open(box, using: wrapper, authenticating: Data(identity.utf8))
-        defer { material.resetBytes(in: 0..<material.count) }
+        defer { material.resetBytes(in: material.startIndex..<material.endIndex) }
         guard material.count == 32 else { throw VaultFailure.biometric }
         return SymmetricKey(data: material)
     }

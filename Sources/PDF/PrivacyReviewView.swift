@@ -89,6 +89,9 @@ private enum PrivacyRaster {
         try Task.checkCancellation()
         guard page > 0, let provider = CGDataProvider(data: bytes as CFData),
               let document = CGPDFDocument(provider) else { throw PrivacyFailure.render }
+        // The page's objects are borrowed from this document. Keeping just
+        // CGPDFPage alive is insufficient when the optimizer releases its owner.
+        defer { withExtendedLifetime((document,provider,bytes)) {} }
         if !document.isUnlocked {
             guard !password.utf8.contains(0), password.withCString({ document.unlockWithPassword($0) }) else {
                 throw PrivacyFailure.render
@@ -428,6 +431,19 @@ enum PrivacyReviewAudit {
                 surface.flush()
             }
             return rgba
+        }
+        let center = try sample(CGPoint(x:320,y:360))
+        if center.first != 0 {
+            // Diagnostic uses only a synthetic drawing, never document data.
+            var grid = [String]()
+            for y in stride(from:60,through:900,by:120) {
+                let row = try stride(from:80,through:560,by:160).map { x -> String in
+                    let patch = try sample(CGPoint(x:x,y:y))
+                    return "\(patch[0])"
+                }
+                grid.append(row.joined(separator:","))
+            }
+            CIDiagnostics.record("Synthetic preview intensity samples: " + grid.joined(separator:" / "),level:"notice")
         }
         let frame = item.frame(in: CGSize(width:image.width,height:image.height))
         try require(frame == CGRect(x:160,y:240,width:320,height:240), "A marca não corresponde à área proposta.")

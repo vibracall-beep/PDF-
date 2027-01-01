@@ -136,7 +136,6 @@ let tools: [Tool] = [
         let arguments = CommandLine.arguments
         if arguments.count == 2 && arguments[1] == "--compute-audit" {
             do {
-                try PrivacyReviewAudit.run()
                 try DocumentTopicModel.verifyInstalled()
                 try LocalReading.audit()
                 let result = try ComputeEvidence.run(repetitions: 3) {}
@@ -149,7 +148,7 @@ let tools: [Tool] = [
                 exit(1)
             }
         }
-        if arguments.contains(CrashRecoveryAudit.argument) || arguments.contains(LibraryCrashAudit.argument) || arguments.contains("--smoke-test") || arguments.contains("--ai-audit") {
+        if arguments.contains("--review-audit") || arguments.contains(CrashRecoveryAudit.argument) || arguments.contains(LibraryCrashAudit.argument) || arguments.contains("--smoke-test") || arguments.contains("--ai-audit") {
             runAsyncCLI()
         }
         // SE-0323 allows async main to resume on the main queue after a
@@ -187,6 +186,19 @@ let tools: [Tool] = [
     @MainActor private static func performAsyncCLI() async -> Never {
         if await CrashRecoveryAudit.handleCommandLineIfNeeded() { exit(0) }
         if await LibraryCrashAudit.handleCommandLineIfNeeded() { exit(0) }
+        if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--review-audit" {
+            var failures = [String]()
+            do {
+                for _ in 0..<4 { try autoreleasepool { try PrivacyReviewAudit.run() } }
+                print("Privacy preview and overlay checks passed four times.")
+            } catch { failures.append("Preview: " + error.localizedDescription) }
+            do {
+                for _ in 0..<2 { try await DocumentVaultAudit.run() }
+                print("Private vault checks passed twice.")
+            } catch { failures.append("Vault: " + error.localizedDescription) }
+            for message in failures { CIDiagnostics.record(message,level:"error") }
+            exit(failures.isEmpty ? 0 : 1)
+        }
         if CommandLine.arguments.contains("--ai-audit") {
             do {
                 let arguments = CommandLine.arguments

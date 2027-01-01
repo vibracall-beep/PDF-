@@ -51,6 +51,7 @@ final class LargePDFBook: @unchecked Sendable {
         try cancellation.check()
         guard (1...pageCount).contains(number), scale.isFinite, (0.5...3).contains(scale),
               let page = quartz.page(at: number) else { throw SemanticEvidence.failure("Página ou nível de zoom inválido.") }
+        defer { withExtendedLifetime(quartz) {} }
         let geometry = try OCRPageGeometry(page: page)
         let bounds = geometry.bounds
         let ratio = (1_280.0 * scale) / Double(max(bounds.width, bounds.height))

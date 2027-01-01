@@ -5,7 +5,16 @@ import Darwin
 /// Controlled macOS smoke test. Every source is synthetic and remains beneath
 /// its own private temporary directory. No keychain item or biometric prompt.
 enum DocumentVaultAudit {
+    private static func phase(_ name: StaticString) {
+        // Synchronous and restricted to literal phase names. A hard crash
+        // cannot leave buffered progress or disclose user paths / secrets.
+        let message = "PDF vault audit · " + String(describing: name)
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+        CIDiagnostics.record(message)
+    }
+
     static func run() async throws {
+        phase("synthetic fixture setup")
         var count = 0
         func expect(_ valid: Bool, _ detail: String) throws {
             count += 1
@@ -21,6 +30,7 @@ enum DocumentVaultAudit {
             var bounds = CGRect(x: 0, y: 0, width: 160, height: 240)
             guard let consumer = CGDataConsumer(data: bytes as CFMutableData),
                   let pdf = CGContext(consumer: consumer, mediaBox: &bounds, nil) else { throw VaultFailure.invalidPDF }
+            defer { withExtendedLifetime((pdf, consumer, bytes)) {} }
             for index in 0..<pages {
                 pdf.beginPDFPage(nil)
                 pdf.setFillColor(gray: CGFloat(index) / 3, alpha: 1)
@@ -28,7 +38,8 @@ enum DocumentVaultAudit {
                 pdf.endPDFPage()
             }
             pdf.closePDF()
-            return bytes as Data
+            guard let copy = bytes.copy() as? Data, !copy.isEmpty else { throw VaultFailure.invalidPDF }
+            return copy
         }
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("PDF-vault-audit-\(UUID().uuidString)", isDirectory: true)
@@ -44,6 +55,7 @@ enum DocumentVaultAudit {
         let exported = root.appendingPathComponent("Export.pdf")
         let temporaryPhrase = "Auditoria \(UUID().uuidString) á"
         let newPhrase = "Revisão \(UUID().uuidString) ✓"
+        phase("input bounds and private paths")
         let short = rejected {
             _ = try LocalDocumentVault.create(adding: [first], password: "curta", destination: one)
         }
@@ -59,25 +71,47 @@ enum DocumentVaultAudit {
         try expect(rejected { _ = try LocalDocumentVault.read(linked, maximum: 1_000_000) }, "Link simbólico seguido na leitura.")
         try expect(rejected { _ = try VaultDocument(name: "../arquivo.pdf", data: a) }, "O nome do PDF contém caminho externo.")
         try expect(rejected { _ = try VaultDocument(name: "inválido.pdf", data: Data()) }, "Um PDF vazio foi aceito.")
+        phase("archive creation and authenticated read-back")
         let created = try LocalDocumentVault.create(adding: [first, second], password: temporaryPhrase, destination: one)
+        phase("archive layout and permissions")
         let sealed = try Data(contentsOf: one)
+        let oldHeader = Data("PDF-VAULT-1\n".utf8)
+        let lengths = [first.lastPathComponent, second.lastPathComponent].map { $0.utf8.count }
+        let expected = oldHeader.count + 16 + 28 + 4 + 16 + lengths[0] + lengths[1] + a.count + b.count
+        try expect(sealed.starts(with: oldHeader) && sealed.count == expected, "O formato do cofre diverge da versão 1.")
         try expect(created.identity == LibraryFiles.hash(sealed), "A impressão da cópia diverge do arquivo gravado.")
         try expect(sealed.range(of: Data(second.lastPathComponent.utf8)) == nil &&
                    sealed.range(of: Data(temporaryPhrase.utf8)) == nil && sealed.range(of: a) == nil,
                    "O arquivo do cofre expôs os nomes, a senha ou uma cópia em claro.")
         let mode = try files.attributesOfItem(atPath: one.path)[.posixPermissions] as? NSNumber
         try expect(mode?.intValue == 0o600, "O arquivo do cofre não ficou restrito ao usuário.")
+        phase("password and Unicode normalization")
         let unlocked = try LocalDocumentVault.unlock(one, password: temporaryPhrase.decomposedStringWithCanonicalMapping)
         try expect(unlocked.documents.map(\.pages) == [1, 2], "A abertura perdeu páginas ou documentos.")
         try expect(unlocked.documents.map(\.name) == [first.lastPathComponent, second.lastPathComponent] &&
                    unlocked.documents.map(\.data) == [a, b], "A abertura alterou os nomes ou o conteúdo dos PDFs.")
+        phase("Core Graphics preview of a second page")
         let image = try unlocked.documents[1].preview(page: 2)
         try expect(image.width > 100 && image.height > image.width, "A prévia perdeu sua orientação.")
+        phase("repeated previews across autorelease pools")
+        for index in 0..<6 {
+            let n = index % 2
+            let rendered = try autoreleasepool {
+                try unlocked.documents[n].preview(page: n + 1)
+            }
+            // Read back after all local providers and page objects have died.
+            guard let stored = rendered.dataProvider?.data else { throw VaultFailure.unavailablePage }
+            try expect(rendered.width == 480 && rendered.height == 720 &&
+                       CFDataGetLength(stored) >= rendered.height * rendered.bytesPerRow,
+                       "A prévia não manteve os pixels da página após o encerramento do contexto.")
+        }
         try expect(rejected { _ = try unlocked.documents[0].preview(page: 2) }, "Uma página inexistente foi exibida.")
+        phase("incorrect password refusal")
         try expect(rejected { _ = try LocalDocumentVault.unlock(one, password: newPhrase) }, "Uma senha incorreta abriu o cofre.")
+        phase("changed and truncated archive refusal")
         let corrupted = root.appendingPathComponent("Incompleto.pdfcofre")
         var changed = sealed
-        changed[changed.count - 1] ^= 0x01
+        changed[changed.index(before: changed.endIndex)] ^= 0x01
         try NativeOutput.write(changed, to: corrupted)
         try expect(rejected { _ = try LocalDocumentVault.unlock(corrupted, password: temporaryPhrase) },
                    "Um cofre modificado foi aceito.")
@@ -85,10 +119,12 @@ enum DocumentVaultAudit {
         try NativeOutput.write(Data(sealed.prefix(16)), to: truncated)
         try expect(rejected { _ = try LocalDocumentVault.unlock(truncated, password: temporaryPhrase) },
                    "Um cofre truncado foi aceito.")
+        phase("private export and destination checks")
         try unlocked.documents[1].export(to: exported)
         try expect(try Data(contentsOf: exported) == b, "A exportação modificou os bytes originais.")
         try expect(rejected { try unlocked.documents[0].export(to: exported) }, "A exportação sobrescreveu um PDF.")
         try expect(rejected { try unlocked.documents[1].export(to: linked) }, "A exportação seguiu um link simbólico.")
+        phase("cancellation and concurrent publication")
         let cancelled = root.appendingPathComponent("Cancelado.pdf")
         var stopped = false
         do {
@@ -105,9 +141,11 @@ enum DocumentVaultAudit {
         }
         let raceResult = try Data(contentsOf: racing)
         try expect(refused && raceResult == b, "Uma gravação concorrente foi perdida.")
+        phase("new archive version")
         let next = try LocalDocumentVault.create(including: unlocked.documents, adding: [first], password: newPhrase, destination: two)
         try expect(next.identity != unlocked.identity && next.documents.map(\.data) == [a, b, a],
                    "A nova versão não preservou todos os PDFs.")
+        phase("reopening both document copies")
         let reopened = try LocalDocumentVault.unlock(two, password: newPhrase)
         try expect(reopened.identity == next.identity && reopened.documents.map(\.data) == [a, b, a],
                    "A cópia com nova senha não foi reaberta integralmente.")
@@ -115,7 +153,9 @@ enum DocumentVaultAudit {
         try expect(unchanged == [a, b, sealed, b], "O histórico, os originais ou a exportação foram substituídos.")
         let remains = try files.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix(".pending-") }
         try expect(remains.isEmpty, "O cofre deixou uma cópia temporária.")
+        phase("in-memory key record round-trip")
         try VaultTouchID.auditRecord()
+        phase("all synthetic checks complete")
         print("PDF VAULT: \(count) verificações de integridade e teste de registro em memória concluídos. Touch ID físico e Chaves não avaliados.")
     }
 }

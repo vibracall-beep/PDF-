@@ -271,6 +271,7 @@ enum SearchablePDFRenderer {
                        recognize: (CGImage) throws -> PageOCRResult) throws -> OCRPDFResult {
         guard let provider = CGDataProvider(data: data as CFData),
               let document = CGPDFDocument(provider) else { throw NativePDFError.unreadable }
+        defer { withExtendedLifetime((document,provider,data)) {} }
         guard !document.isEncrypted else { throw NativePDFError.encrypted }
         guard document.numberOfPages > 0 else { throw NativePDFError.unreadable }
         let buffer = NSMutableData()

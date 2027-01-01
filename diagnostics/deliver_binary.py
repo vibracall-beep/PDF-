@@ -353,10 +353,13 @@ def prepare(api, origins, directory):
             'Baixe os assets deste rascunho pelo GitHub autenticado. Confira os hashes antes de executar scripts.\n'
             'SHA-256 do instalador: ' + source_verified['installerSHA256'] + '\n'
             'SHA-256 do tar completo: ' + plan['sha256'] + '\n')
+    has_manager = mac_installer.NAME in records and mac_installer.graphical((binary_dir/'install-binary.sh').read_bytes())
     if mac_installer.NAME in records:
+        method = ('Em um Mac com M4 ou superior e macOS 26 ou posterior, extraia a pasta PDF-Mac inteira e abra Instalar PDF.app. Alternativa pelo Terminal em Instalar-PDF.command.'
+                  if has_manager else 'Extraia a pasta PDF-Mac inteira e abra Instalar-PDF.command.')
         text = ('Para instalar com um único download, baixe ' + mac_installer.NAME + '.\n'
                 'Confira o SHA-256 do ZIP antes de abri-lo.\n' + records[mac_installer.NAME]['sha256'] + '\n'
-                'Extraia a pasta PDF-Mac inteira e abra Instalar-PDF.command.\n\n'
+                + method + '\n\n'
                 'Como alternativa, siga a instalação manual abaixo.\n' + text)
     if plan['mode'] == 'byte-parts':
         text += 'Na pasta dos assets, execute: bash reassemble-binary.sh\nUse o caminho do tar informado pela recomposição.\n'
@@ -389,7 +392,7 @@ def prepare(api, origins, directory):
     add(checksums, 'delivery-file-checksums')
     require(len(records) < 1000 and all(record['bytes'] < 2 * 1024 ** 3 for record in records.values()),
             'Delivery exceeds GitHub release asset limits.')
-    return {'files': files, 'records': records, 'plan': plan, 'original': original, 'provenance': provenance}
+    return {'files': files, 'records': records, 'plan': plan, 'original': original, 'provenance': provenance, 'manager':has_manager}
 
 
 def verified_control(commit, cross_commit, control):
@@ -433,8 +436,10 @@ def publish_draft(api, prepared, directory, source_id, commit, cross_id, cross_c
                  + '\x60. Os arquivos do aplicativo e do instalador são idênticos aos da origem \x60'
                  + commit + '\x60. Os testes e o pacote pertencem à origem.')
     if mac_installer.NAME in prepared['records']:
+        method = ('Em um Mac com M4 ou superior e macOS 26 ou posterior, abra \x60Instalar PDF.app\x60. A opção pelo Terminal é \x60Instalar-PDF.command\x60.'
+                  if prepared.get('manager') else 'Abra \x60Instalar-PDF.command\x60.')
         body = ('**Instalação em um único download**\n\nBaixe apenas \x60' + mac_installer.NAME
-                + '\x60, confira o SHA-256 e extraia a pasta inteira. Abra \x60Instalar-PDF.command\x60. '
+                + '\x60, confira o SHA-256 e extraia a pasta inteira. ' + method + ' '
                 'O guia está dentro do ZIP.\n\nSHA-256 do ZIP \x60' + prepared['records'][mac_installer.NAME]['sha256']
                 + '\x60\n\n' + body)
     matches = [item for item in api.listing('/releases') if item.get('tag_name') == tag]

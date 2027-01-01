@@ -265,8 +265,9 @@ enum VisionPDF {
 /// Shared page rendering and invisible text placement. The recognizer decides
 /// the engine; both strict Vision and the product path preserve the source page.
 enum SearchablePDFRenderer {
-    static func create(data: Data, enhanceContrast: Bool, cancellation: NativeCancellation,
+    static func create(data: Data, enhanceContrast: Bool, adaptiveContrast: Bool = false, cancellation: NativeCancellation,
                        progress: @escaping @Sendable (Int, Int) -> Void,
+                       policy: () -> PerformanceBudget = { AdaptivePerformance.current },
                        recognize: (CGImage) throws -> PageOCRResult) throws -> OCRPDFResult {
         guard let provider = CGDataProvider(data: data as CFData),
               let document = CGPDFDocument(provider) else { throw NativePDFError.unreadable }
@@ -277,33 +278,55 @@ enum SearchablePDFRenderer {
               let context = CGContext(consumer: consumer, mediaBox: nil, nil) else { throw NativePDFError.output }
         var closed = false
         defer { if !closed { context.closePDF() } }
+        let producer = OCRPagePipeline(data: data, cancellation: cancellation)
+        defer { producer.drain() }
+        var cache = PDFBoundedCache<OCRPageKey, OCRCachedPage>()
         var evidence: [OCRPageEvidence] = []
         for index in 1...document.numberOfPages {
             try cancellation.check()
             try autoreleasepool {
                 guard let page = document.page(at: index) else { throw NativePDFError.unreadable }
-                let crop = page.getBoxRect(.cropBox)
-                let rotated = abs(page.rotationAngle) % 180 == 90
-                let size = rotated ? CGSize(width: crop.height, height: crop.width) : crop.size
-                let bounds = CGRect(origin: .zero, size: size)
-                guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
-                      size.width <= 100_000, size.height <= 100_000 else { throw NativePDFError.render }
-                let scale = min(2.5, 3200 / max(size.width, size.height))
-                let width = max(1, Int(ceil(size.width * scale)))
-                let height = max(1, Int(ceil(size.height * scale)))
-                guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                             bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw NativePDFError.render }
-                bitmap.setFillColor(CGColor(gray: 1, alpha: 1)); bitmap.fill(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
-                bitmap.scaleBy(x: CGFloat(width) / size.width, y: CGFloat(height) / size.height)
-                let transform = page.getDrawingTransform(.cropBox, rect: bounds, rotate: 0, preserveAspectRatio: true)
-                bitmap.concatenate(transform); bitmap.drawPDFPage(page)
-                guard let image = bitmap.makeImage() else { throw NativePDFError.render }
+                let geometry = try OCRPageGeometry(page: page)
+                let bounds = geometry.bounds, size = bounds.size, transform = geometry.transform
+                let limits = policy()
+                let reusable = limits.ocrResultBytes > 0 && document.numberOfPages > 1
+                cache.setLimits(bytes: limits.ocrResultBytes, entries: 128)
+                let raster = try producer.take(index, page: page, cache: reusable)
+                guard raster.image.width == geometry.width, raster.image.height == geometry.height else {
+                    throw NativePDFError.render
+                }
                 try cancellation.check()
-                let recognitionImage = enhanceContrast ? try GPUImageProcessor.enhance(image) : image
-                try cancellation.check()
-                let result = try recognize(recognitionImage)
-                try VisionTextObservation.validate(result.observations)
+                if index < document.numberOfPages && limits.mayPrepareNextPage {
+                    producer.prepare(index + 1, cache: reusable)
+                } else if !limits.mayPrepareNextPage {
+                    producer.drain()
+                }
+                let match = reusable ? raster.key.flatMap { cache.lookup($0) } : nil
+                let result: PageOCRResult
+                let renderer: String?
+                if let match {
+                    result = match.result
+                    renderer = match.contrastRenderer
+                } else {
+                    let input: CGImage
+                    if enhanceContrast {
+                        let profile = adaptiveContrast ? try OCRContrastProfile.sample(raster.image) : nil
+                        let frame = try GPUImageProcessor.render(raster.image, contrast: profile?.gain ?? 1.12,
+                                                                  brightness: profile?.offset ?? 0.01)
+                        input = frame.image
+                        renderer = frame.evidence.renderer
+                    } else {
+                        input = raster.image
+                        renderer = nil
+                    }
+                    try cancellation.check()
+                    result = try recognize(input)
+                    try VisionTextObservation.validate(result.observations)
+                    if reusable, let key = raster.key {
+                        let entry = OCRCachedPage(sourcePage: index, result: result, contrastRenderer: renderer)
+                        cache.insert(entry, for: key, cost: entry.cost)
+                    }
+                }
                 try cancellation.check()
                 var media = bounds
                 let mediaData = Data(bytes: &media, count: MemoryLayout<CGRect>.size)
@@ -327,10 +350,14 @@ enum SearchablePDFRenderer {
                     context.restoreGState()
                 }
                 context.endPDFPage()
-                evidence.append(OCRPageEvidence(page: index, backend: result.backend, fallbackReason: result.fallbackReason))
+                evidence.append(OCRPageEvidence(page: index, backend: result.backend, fallbackReason: result.fallbackReason,
+                                                reusedFrom: match?.sourcePage, preparedAhead: raster.preparedAhead,
+                                                contrastRenderer: renderer))
             }
             progress(index, document.numberOfPages)
         }
+        producer.drain()
+        cache.removeAll()
         context.closePDF()
         closed = true
         try cancellation.check()
@@ -553,6 +580,7 @@ struct NativeFeaturesView: View {
     @State private var tab = 0
     @State private var language = "pt"
     @State private var enhanceContrast = false
+    @State private var adaptiveContrast = false
     @State private var running = false
     @State private var progress = 0.0
     @State private var status = ""
@@ -617,6 +645,12 @@ struct NativeFeaturesView: View {
             Text((model.savedDocumentURL ?? model.url)?.lastPathComponent ?? "Abra primeiro um documento no leitor.").font(.headline)
             Picker("Idioma principal", selection: $language) { Text("Português e inglês").tag("pt"); Text("Inglês").tag("en") }.accessibilityLabel("Idioma principal")
             Toggle("Melhorar contraste para reconhecimento com Metal", isOn: $enhanceContrast)
+                .disabled(running)
+            if enhanceContrast {
+                Toggle("Ajustar cada página pela luminosidade com Accelerate", isOn: $adaptiveContrast)
+                    .disabled(running)
+                    .accessibilityIdentifier("pdf.ocr.adaptiveContrast")
+            }
             Text("O ajuste atua na imagem usada pelo OCR, preservando a aparência das páginas de saída.").font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Criar PDF pesquisável…") { startOCR() }.buttonStyle(.borderedProminent).disabled(running || model.document == nil)
@@ -661,12 +695,13 @@ struct NativeFeaturesView: View {
         let token = NativeCancellation(); cancellation = token
         let ticket = ApplicationWork.begin { token.cancel() }
         let selectedLanguage = language
-        let enhance = enhanceContrast
+        let enhance = enhanceContrast, automatic = adaptiveContrast
         running = true; progress = 0; status = "Reconhecendo texto…"; result = nil
         DispatchQueue.global(qos: .userInitiated).async {
             defer { ticket.finish() }
             do {
-                let output = try LocalOCRPDF.create(data: data, language: selectedLanguage, enhanceContrast: enhance, cancellation: token) { completed, total in
+                let output = try LocalOCRPDF.create(data: data, language: selectedLanguage, enhanceContrast: enhance,
+                                                        adaptiveContrast: automatic, cancellation: token) { completed, total in
                     DispatchQueue.main.async { progress = Double(completed) / Double(total); status = "Página \(completed) de \(total)" }
                 }
                 try token.check()
@@ -676,7 +711,14 @@ struct NativeFeaturesView: View {
                 let detail = compatibilityPages == 0
                     ? "PDF pesquisável salvo com Apple Vision."
                     : "PDF pesquisável salvo. Apple Vision: \(PortugueseCount.label(applePages, "página", "páginas")); Tesseract local: \(PortugueseCount.label(compatibilityPages, "página", "páginas")). O Tesseract foi usado nas páginas em que o reconhecimento Apple falhou."
-                DispatchQueue.main.async { running = false; cancellation = nil; result = destination; status = detail + " Revise o reconhecimento antes de compartilhar." }
+                let reused = output.pages.filter { $0.reusedFrom != nil }.count
+                let prepared = output.pages.filter { $0.preparedAhead == true }.count
+                let renders = output.pages.filter { $0.reusedFrom == nil }.compactMap(\.contrastRenderer)
+                let metal = renders.filter { $0 == "metal" }.count
+                let summary = (reused == 0 ? "" : " Páginas com pixels idênticos reaproveitadas no OCR: \(reused).")
+                    + (prepared == 0 ? "" : " Páginas preparadas em fila antecipada: \(prepared).")
+                    + (renders.isEmpty ? "" : " Contraste em Metal \(metal) e CPU \(renders.count - metal).")
+                DispatchQueue.main.async { running = false; cancellation = nil; result = destination; status = detail + summary + " Revise o reconhecimento antes de compartilhar." }
             } catch is CancellationError {
                 DispatchQueue.main.async { running = false; cancellation = nil; status = "OCR cancelado. Nenhum resultado foi publicado." }
             } catch {

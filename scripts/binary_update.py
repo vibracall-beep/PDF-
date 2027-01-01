@@ -430,9 +430,42 @@ def copy_regular_file(source, destination):
     return shutil.copy2(source, destination)
 
 
+def compatible_chip(processor):
+    return re.fullmatch(r'Apple M([4-9]|[1-9][0-9]{1,2})( Pro| Max| Ultra)?', processor) is not None
+
+
+def fixture_host(processor, parent):
+    root = os.environ.get('RUNNER_TEMP', '')
+    if processor != 'Apple M1 (Virtual)' or os.environ.get('GITHUB_ACTIONS') != 'true' or not root.endswith('/_temp') or not root.startswith('/'):
+        return False
+    try:
+        relative = parent.resolve(strict=True).relative_to(Path(root).resolve(strict=True))
+    except (OSError, ValueError, RuntimeError):
+        return False
+    if str(relative) in ('pdf-installed', 'pdf-binary-installed', 'pdf-cross-installed'):
+        return True
+    return (len(relative.parts) == 2 and relative.parts[0].startswith('PDF instalação ')
+            and relative.parts[1] == 'Aplicativos isolados')
+
+
+def require_host(parent):
+    def system(*args):
+        return subprocess.check_output(args, text=True, timeout=10).strip()
+    if sys.platform != 'darwin' or system('/usr/bin/uname','-m') != 'arm64':
+        raise ValueError('O pacote exige macOS nativo em Apple Silicon.')
+    version = system('/usr/bin/sw_vers','-productVersion').split('.')[0]
+    if not version.isdigit() or int(version) < 26:
+        raise ValueError('O pacote exige macOS 26 ou posterior.')
+    chip = system('/usr/sbin/sysctl','-n','machdep.cpu.brand_string')
+    if not compatible_chip(chip) and not fixture_host(chip, parent):
+        raise ValueError('A instalação ou atualização exige Apple M4 ou superior.')
+
+
 def install(distribution, parent, *, validate=None, checkpoint=lambda _: None):
     """Callables are used by the failure harness, never selected by environment/CLI."""
     distribution, parent = Path(distribution).resolve(strict=True), Path(parent).resolve(strict=True)
+    if validate is None:
+        require_host(parent)
     manifest = verify_manifest(distribution)
     with installation_lock(parent), ExitStack() as leases:
         recover(parent)

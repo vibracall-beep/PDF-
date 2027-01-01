@@ -127,6 +127,30 @@ struct AutomationRunRecord:Identifiable {
     private var trackers:[UUID:AutomationArrivalTracker] = [:]
     private var generations:[UUID:UUID] = [:]
     private var queue:[(ruleID:UUID,path:String,stamp:AutomationFileStamp)] = []
+    struct PendingItem:Identifiable {
+        let ruleID:UUID
+        let path:String
+        let rule:String
+        let stamp: AutomationFileStamp
+        var file:String { URL(fileURLWithPath:path).lastPathComponent }
+        var id:String { ruleID.uuidString + "|" + path }
+    }
+    @Published private(set) var dispatchPaused = false
+    var pendingItems: [PendingItem] {
+        queue.map { item in
+            PendingItem(ruleID:item.ruleID,path:item.path,rule:rules.first { $0.id == item.ruleID }?.name ?? "Fluxo",stamp:item.stamp)
+        }
+    }
+    func togglePause() {
+        dispatchPaused.toggle()
+        if !dispatchPaused { runNext() }
+    }
+    func reorder(_ item: PendingItem, remove:Bool) {
+        guard let index=queue.firstIndex(where:{$0.ruleID==item.ruleID && $0.path==item.path && $0.stamp==item.stamp}) else { return }
+        let selected=queue.remove(at:index)
+        if !remove { queue.insert(selected,at:0) }
+        pendingCount=queue.count
+    }
     private var polling = false
     private var suspendedForTermination = false
     private var lifetimeObservers: [NSObjectProtocol] = []
@@ -243,7 +267,7 @@ struct AutomationRunRecord:Identifiable {
         pendingCount = queue.count; runNext()
     }
     private func runNext() {
-        guard ApplicationWork.isAcceptingWork, !suspendedForTermination, let model,!model.busy,activeRuleID == nil,!queue.isEmpty else { return }
+        guard ApplicationWork.isAcceptingWork, !suspendedForTermination, !dispatchPaused,let model,!model.busy,activeRuleID == nil,!queue.isEmpty else { return }
         let job = queue.removeFirst(); pendingCount = queue.count
         guard let rule = rules.first(where:{$0.id == job.ruleID && $0.enabled}) else { return }
         let input = URL(fileURLWithPath:job.path)

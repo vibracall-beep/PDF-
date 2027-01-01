@@ -114,3 +114,41 @@ class BenchmarkComparisonTests(unittest.TestCase):
                 self.run_comparison(after)
         self.report['metrics'][0].update(contrastWarmup=cpu, contrastSamples=[cpu] * 3)
         self.assertEqual(self.run_comparison(copy.deepcopy(self.report))['results'][0]['change_percent'], 0)
+
+    def test_large_inputs_require_pagewise_method_and_fixed_block_size(self):
+        self.report.update(ioBlockBytes=1_048_576, readerMode='pdfkit')
+        for change in (dict(ioBlockBytes=True), dict(ioBlockBytes=2_097_152),
+                       dict(readerMode='pagewise'), dict(pageCount=2001), dict(sourceBytes=1_073_741_825)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'leitura'):
+                self.run_comparison(dict(self.report, **change))
+        old = copy.deepcopy(self.report)
+        old.pop('readerMode'); old.pop('ioBlockBytes')
+        with self.assertRaisesRegex(ValueError, 'leitura'):
+            self.run_comparison(old)
+        for change in (dict(pageCount=10000), dict(pageCount=1, sourceBytes=5*1024**3+2032)):
+            self.report.update(change, readerMode='pagewise')
+            self.assertEqual(self.run_comparison(copy.deepcopy(self.report))['results'][0]['change_percent'],0)
+
+    def test_metal4_probe_is_separate_from_support_and_regular_gpu_timing(self):
+        self.report['computeEvidence'] = dict(metal4Supported=True, metal4QueueCreated=False)
+        self.assertEqual(len(self.run_comparison(copy.deepcopy(self.report))['results']),1)
+        for probe in (dict(metal4Supported=False,metal4QueueCreated=True), dict(metal4Supported=True),
+                      dict(metal4Supported=1,metal4QueueCreated=False), dict(metal4Supported=True,metal4QueueCreated=True), {}):
+            with self.subTest(probe=probe), self.assertRaisesRegex(ValueError,'Metal 4'):
+                self.run_comparison(dict(self.report,computeEvidence=probe))
+
+    def test_luminance_profile_must_match_every_recorded_input(self):
+        profile = dict(blackPoint=0, whitePoint=255, gain=1, offset=0)
+        self.report['contrastSampling'] = dict(algorithm='vImage-gray8-512-p005-p995-v1',
+                                               profile=profile, milliseconds=[1,3,2])
+        after = copy.deepcopy(self.report)
+        after['contrastSampling']['milliseconds']=[1.5,0.5,0.25]
+        pair = self.run_comparison(after)['luminance_sampling']
+        self.assertEqual((pair['baseline_median_ms'],pair['candidate_median_ms']),(2,0.5))
+        for change in (dict(algorithm='unknown'),dict(milliseconds=[1,2]),dict(milliseconds=[1,True,3]),
+                       dict(profile=dict(profile,gain=1.3)),dict(profile=dict(profile,whitePoint=256)),
+                       dict(profile=dict(profile,offset=float('nan'))), dict(profile=dict(profile,blackPoint=3))):
+            bad = copy.deepcopy(self.report)
+            bad['contrastSampling'].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError,'luminosidade'):
+                self.run_comparison(bad)

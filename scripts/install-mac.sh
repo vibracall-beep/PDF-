@@ -7,6 +7,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail 'Requer um Mac Apple Silicon executando nativamente (sem Rosetta).'
 PDF_OS_MAJOR="$(sw_vers -productVersion | cut -d. -f1)"
 [[ "$PDF_OS_MAJOR" -ge 26 ]] || fail 'A instalação completa requer macOS 26 ou posterior para Liquid Glass e IA local.'
+/bin/bash "$PDF_SOURCE_ROOT/scripts/install-binary.sh" --check-host "${PDF_INSTALL_DIR:-$HOME/Applications}" || exit $?
 xcrun --find swift >/dev/null 2>&1 || fail 'Instale Xcode 26 ou posterior e selecione-o com xcode-select.'
 PDF_SDK_MAJOR="$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)"
 [[ "$PDF_SDK_MAJOR" -ge 26 ]] || fail 'Selecione um Xcode com SDK macOS 26 ou posterior: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer'

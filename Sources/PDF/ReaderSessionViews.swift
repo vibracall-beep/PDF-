@@ -16,6 +16,9 @@ struct DocumentTabStrip:View {
                     }
                 }.padding(.horizontal,10).padding(.vertical,8)
             }
+            Button { PDFReferenceWindow.show(model) } label: { Image(systemName:"macwindow.on.rectangle") }
+                .help("Abrir cópia de referência em outra janela").accessibilityLabel("Abrir cópia de referência em outra janela")
+                .accessibilityIdentifier("pdf.tabs.reference").disabled(model.activeSessionID == nil || model.busy)
             Button { model.open() } label: { Image(systemName:"plus") }
                 .help("Abrir PDF em nova aba · ⌘T").accessibilityLabel("Abrir PDF em nova aba")
                 .accessibilityIdentifier("pdf.tabs.open").padding(.trailing,12)

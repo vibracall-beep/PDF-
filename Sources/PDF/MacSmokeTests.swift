@@ -71,6 +71,11 @@ enum MacSmokeTests {
             .appendingPathComponent("PDF-native-check-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
+        audit("Job progress and private session history") { try ProcessingLog.audit() }
+        audit("M4 minimum across families and launch modes") { try MacEligibility.audit() }
+        audit("Personal data preview") { try PrivacyReviewAudit.run() }
+        audit("Financial and legal analysis") { try DocumentAnalysisAudit.run() }
+        await auditAsync("Local encrypted PDF vault") { try await DocumentVaultAudit.run() }
         audit("Workflow presets and credentials") { try WorkflowAuditChecks.run(in: directory) }
         audit("Pages isolated copy") { try PagesPrivateCopyAuditChecks.run(in: directory) }
         audit("Capture import and orientation") { try CaptureImportAuditChecks.run(in: directory) }

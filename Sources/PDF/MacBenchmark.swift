@@ -76,6 +76,9 @@ struct BenchmarkReport: Codable, Sendable {
     var lowPowerModeAtEnd: Bool? = nil
     var energyMeasurement: String? = nil
     var computeEvidence: ComputeEvidence? = nil
+    var contrastSampling: ContrastSamplingEvidence? = nil
+    var readerMode: String? = nil
+    var ioBlockBytes: Int? = nil
     var processorIdentifiesM4OrLater:Bool {
         guard let range = processor.range(of:"Apple M[0-9]+",options:.regularExpression),
               let generation = Int(processor[range].dropFirst(7)) else { return false }
@@ -100,21 +103,27 @@ struct BenchmarkReport: Codable, Sendable {
 
     static func measure(input:URL?,pages:Int = 100,repetitions:Int = 3,includeOCR:Bool = true,workDirectory:URL? = nil,cancellation:NativeCancellation = NativeCancellation()) throws -> BenchmarkReport {
         try cancellation.check()
-        guard (1...2000).contains(pages),(1...10).contains(repetitions) else { throw failure("Escolha entre 1 e 2.000 páginas e entre 1 e 10 repetições.") }
+        guard (1...10_000).contains(pages),(1...10).contains(repetitions) else { throw failure("Escolha entre 1 e 10.000 páginas e entre 1 e 10 repetições.") }
         let folder = (workDirectory ?? FileManager.default.temporaryDirectory).appendingPathComponent("PDF-benchmark-" + UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         defer { try? FileManager.default.removeItem(at:folder) }
-        let source:URL
+        let source: URL
+        let identity: BenchmarkSource
         if let input {
-            let attributes = try input.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey])
-            guard attributes.isRegularFile == true,(attributes.fileSize ?? Int.max) <= 1_073_741_824 else { throw failure("O benchmark aceita arquivos PDF regulares de até 1 GB.") }
             source = folder.appendingPathComponent("benchmark-input.pdf")
-            try NativeOutput.write(Data(contentsOf:input),to:source)
+            identity = try BenchmarkSource.read(input, copyTo: source, cancellation: cancellation)
+            let copied = try BenchmarkSource.read(source, cancellation: cancellation)
+            guard copied.bytes == identity.bytes, copied.fingerprint == identity.fingerprint else {
+                throw failure("A cópia da medição difere do PDF original.")
+            }
+        } else {
+            source = folder.appendingPathComponent("PDF-benchmark-v1.pdf")
+            try fixture(pages: pages, to: source, cancellation: cancellation)
+            identity = try BenchmarkSource.read(source, cancellation: cancellation)
         }
-        else { source = folder.appendingPathComponent("PDF-benchmark-v1.pdf"); try fixture(pages:pages,to:source) }
         guard let document = PDFDocument(url:source),!document.isLocked,document.pageCount > 0 else { throw failure("Escolha um PDF legível e desbloqueado, ou use o documento de amostra.") }
-        let data = try Data(contentsOf:source,options:.mappedIfSafe)
-        let hash = SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined()
+        let streaming = identity.bytes > 1_073_741_824 || document.pageCount > 2_000
+        var sampling: ContrastSamplingEvidence?
         var metrics:[BenchmarkMetric] = []
         let thermalStart = ProcessInfo.processInfo.thermalState.rawValue
         let lowPowerStart = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -155,14 +164,29 @@ struct BenchmarkReport: Codable, Sendable {
             guard let opened = PDFDocument(url:source),opened.pageCount == document.pageCount,
                   opened.page(at:0) != nil,opened.page(at:opened.pageCount-1) != nil else { throw failure("Abertura ou acesso às páginas falhou.") }
         }
-        try record("extract","Extrair texto","Percorrer o texto de todas as páginas.") {
-            let text = document.string ?? ""
-            if input == nil, !text.contains("página \(pages)") { throw failure("A extração não recuperou o conteúdo conhecido da última página da amostra.") }
+        let extractDetail = streaming ? "Extrair o texto de cada página sem concatenar o documento." : "Percorrer o texto de todas as páginas."
+        try record("extract","Extrair texto",extractDetail) {
+            if streaming {
+                let length = try BenchmarkSource.walk(document, search: false, cancellation: cancellation)
+                if input == nil, length == 0 || document.page(at: pages - 1)?.string?.contains("página \(pages)") != true {
+                    throw failure("A extração por página não recuperou a última página da amostra.")
+                }
+            } else {
+                let text = document.string ?? ""
+                if input == nil, !text.contains("página \(pages)") { throw failure("A extração não recuperou o conteúdo conhecido da última página da amostra.") }
+            }
         }
-        let matches = document.findString("benchmark",withOptions:.caseInsensitive).count
-        try record("search","Buscar no documento","Termo fixo: benchmark; \(PortugueseCount.label(matches, "ocorrência", "ocorrências")) na amostra selecionada.") {
-            let count = document.findString("benchmark",withOptions:.caseInsensitive).count
-            if input == nil, count != pages { throw failure("A busca não encontrou o termo conhecido em todas as páginas da amostra.") }
+        func matches() throws -> Int {
+            if streaming { return try BenchmarkSource.walk(document, search: true, cancellation: cancellation) }
+            return document.findString("benchmark", withOptions: .caseInsensitive).count
+        }
+        let expectedHits = try matches()
+        let term = streaming ? "Busca literal por página sem distinguir maiúsculas e minúsculas." : "Termo fixo:"
+        try record("search","Buscar no documento","\(term) benchmark; \(PortugueseCount.label(expectedHits, "ocorrência", "ocorrências")) na amostra selecionada.") {
+            let count = try matches()
+            guard count == expectedHits, input != nil || count == pages else {
+                throw failure("A busca não reproduziu a quantidade de ocorrências do documento.")
+            }
         }
         let indexes = Array(Set([0,document.pageCount/2,document.pageCount-1])).sorted()
         try record("render","Renderizar páginas","Primeira, central e última página; miniatura de até 1.200 × 1.600 pontos.") {
@@ -185,6 +209,7 @@ struct BenchmarkReport: Codable, Sendable {
                     metrics[index].contrastWarmup = paths.first
                     metrics[index].contrastSamples = Array(paths.dropFirst())
                 }
+                sampling = try ContrastSamplingEvidence.measure(image, repetitions: repetitions, cancellation: cancellation)
                 if includeOCR {
                     var evidence: [OCRBenchmarkEvidence] = []
                     try record("ocr","Reconhecer texto","OCR local na primeira página, inglês. Cada amostra identifica o motor usado. O tempo inclui tentativas e processos auxiliares; a memória é somente do processo principal, sem somar os filhos. Não mede utilização da NPU.") {
@@ -214,10 +239,13 @@ struct BenchmarkReport: Codable, Sendable {
                                processor:processorName(),virtualization:virtualizationStatus(),architecture:architecture,operatingSystem:ProcessInfo.processInfo.operatingSystemVersionString,
                                graphicsDevice:AppleHardware.graphicsDevice,activeProcessorCount:ProcessInfo.processInfo.activeProcessorCount,
                                physicalMemoryBytes:ProcessInfo.processInfo.physicalMemory,processPeakMemoryBytes:peak,
-                               sourceName:input?.lastPathComponent ?? "Amostra sintética PDF v1",sourceSHA256:hash,sourceBytes:data.count,pageCount:document.pageCount,
+                               sourceName:input?.lastPathComponent ?? "Amostra sintética PDF v1",sourceSHA256:identity.fingerprint,sourceBytes:identity.bytes,pageCount:document.pageCount,
                                fixture:input == nil ? "text-and-vector-v1" : nil,repetitions:repetitions,metrics:metrics,
                                methodology:"Processo dedicado pelo aplicativo; arquivo de entrada copiado para pasta privada e removido ao terminar; uma execução de aquecimento e repetições sequenciais. Não limpa caches. Pico de RSS inclui geração/leitura da amostra, aquecimento e todas as operações. A amostra sintética contém texto e vetores; use o mesmo arquivo e SHA-256 para comparações entre Macs. O nome da GPU identifica disponibilidade, não mede ocupação nem uso do Neural Engine. Erros de uma operação são registrados, não convertidos em tempos zero.")
         report.computeEvidence = compute
+        report.contrastSampling = sampling
+        report.readerMode = streaming ? "pagewise" : "pdfkit"
+        report.ioBlockBytes = BenchmarkSource.blockBytes
         report.resourcePolicy = AdaptivePerformance.current
         report.resourcePolicyAtStart = policyAtStart
         report.thermalLevelAtStart = thermalStart
@@ -244,10 +272,13 @@ struct BenchmarkReport: Codable, Sendable {
         if detected || processorName().localizedCaseInsensitiveContains("virtual") || (systemString("hw.model") ?? "").localizedCaseInsensitiveContains("virtual") { return "Virtualização detectada nos indicadores do sistema." }
         return "Virtualização não detectada pelos indicadores disponíveis; isso não certifica execução em hardware físico."
     }
-    static func fixture(pages:Int,to destination:URL) throws {
+    static func fixture(pages:Int,to destination:URL, cancellation: NativeCancellation = NativeCancellation()) throws {
         var bounds = CGRect(x:0,y:0,width:595,height:842)
         guard let context = CGContext(destination as CFURL,mediaBox:&bounds,nil) else { throw failure("Não foi possível preparar a amostra.") }
+        defer { context.closePDF() }
         for page in 1...pages {
+            try cancellation.check()
+            autoreleasepool {
             context.beginPDFPage(nil)
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext:context,flipped:false)
@@ -259,8 +290,8 @@ struct BenchmarkReport: Codable, Sendable {
             context.fill(CGRect(x:42,y:80,width:CGFloat(180+page%150),height:28))
             NSGraphicsContext.restoreGraphicsState()
             context.endPDFPage()
+            }
         }
-        context.closePDF()
     }
     private static func failure(_ message:String) -> NSError { NSError(domain:"PDF.Benchmark",code:1,userInfo:[NSLocalizedDescriptionKey:message]) }
 }
@@ -278,6 +309,13 @@ struct BenchmarkReport: Codable, Sendable {
               !evidence.neuralEngineUtilizationMeasured,
               (evidence.gpuMilliseconds.count == 2 && evidence.unavailableReason == nil)
               || (evidence.gpuMilliseconds.isEmpty && evidence.unavailableReason != nil) else { throw RecoveryError.invalidRecord }
+        guard decoded.readerMode == "pdfkit", decoded.ioBlockBytes == 1_048_576,
+              decoded.contrastSampling?.milliseconds.count == 2,
+              evidence.metal4Supported != nil, evidence.metal4QueueCreated != nil,
+              evidence.metal4QueueCreated != true || evidence.metal4Supported == true else {
+            throw RecoveryError.invalidRecord
+        }
+        try PageAccelerationAudit.run()
         print("Benchmark harness audit passed; processor: \(report.processor); \(report.virtualization)")
     }
 }

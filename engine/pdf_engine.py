@@ -27,6 +27,7 @@ import tempfile
 import fitz
 
 TOOLS = {
+    'document-analysis':'Análise financeira e jurídica',
     'conversion-audit':'Auditar conversão Office',
     'accessibility-inspect':'Inspecionar estrutura acessível', 'accessibility-remediate':'Corrigir estrutura acessível',
     'signature-request-prepare':'Preparar solicitação de assinatura', 'signature-request-send':'Enviar solicitação de assinatura',
@@ -48,6 +49,7 @@ TOOLS = {
     'protect':'Proteger PDF', 'organize':'Organizar PDF', 'pdfa':'PDF para PDF/A',
     'repair':'Reparar PDF', 'numbers':'Números de página', 'ocr':'OCR PDF',
     'compare':'Comparar texto', 'compare-visual':'Comparar visualmente',
+    'privacy-review':'Revisar dados pessoais',
     'redact':'Remover conteúdo', 'crop':'Recortar PDF', 'forms':'Inspecionar formulários',
     'form-create':'Criar formulários', 'form-fill':'Preencher formulários', 'form-detect':'Detectar campos',
     'blank':'Novo PDF em branco', 'properties-inspect':'Propriedades e privacidade',
@@ -59,7 +61,7 @@ TOOLS = {
 ALIASES = {'edit_text':'edit', 'form_create':'form-create', 'form_fill':'form-fill', 'compare_visual':'compare-visual','delete_pages':'delete-pages','extract_pages':'extract-pages','delete':'delete-pages','extract':'extract-pages'}
 PDF_OPERATIONS = {'digital-sign','merge','compress','office','text','edit','image','shape','images','signature','watermark','rotate','html','unlock','protect','organize','pdfa','repair','numbers','ocr','redact','crop','form-create','form-fill','translate-layout','odt','rtf','txt','epub','csv','flatten','delete-pages','extract-pages'}
 PDF_OPERATIONS.update({'properties-edit','visual-copy','content-apply','ocr-apply','print-prepare','pdfx','bates','stamp','dossier','accessibility-remediate'})
-MULTI_INPUT = {'merge','images','compare','compare-visual','organize','dossier','conversion-audit'}
+MULTI_INPUT = {'document-analysis','merge','images','compare','compare-visual','organize','dossier','conversion-audit'}
 DIRECTORY_OUTPUT = {'split','jpg','png','conversion-audit'}
 
 
@@ -402,6 +404,12 @@ def run(operation, inputs, output, options=None):
 
 
 def _execute(operation, inputs, output, options):
+    if operation == 'privacy-review' or (operation == 'redact' and 'privacy_selection' in options):
+        from privacy_review import process
+        return process(operation,inputs[0],output,options)
+    if operation == 'document-analysis':
+        from document_analysis import analyze
+        return analyze(inputs, output, options)
     if operation=='blank':
         from document_properties import blank
         return blank(output,options)
@@ -888,14 +896,20 @@ def _remove_redacted_interactive(page,rects,term):
             page.delete_link(link)
 
 
-def _modify(doc,pages,operation,options):
+def _modify(doc,pages,operation,options,*,reviewed_rects=None):
     redaction_audit = None
     if operation == 'redact':
         from pdf_redaction import prepare
         redaction_audit = prepare(doc)
         redaction_audit['rectangles'] = {}
         redaction_audit['term'] = options.get('search', options.get('text', '')) if not options.get('rects') else ''
-    if operation == 'compress' and options.get('image_dpi'):
+    if operation == 'compress' and not isinstance(options.get('adaptive_compression', False), bool):
+        raise ValueError('A compressão adaptativa deve estar ativa ou inativa.')
+    if operation == 'compress' and options.get('adaptive_compression'):
+        from adaptive_compression import compress_photos
+        compress_photos(doc, pages, number(options.get('image_dpi'),'DPI',36,600),
+                        int(number(options.get('quality',80),'Qualidade JPEG',20,95)))
+    elif operation == 'compress' and options.get('image_dpi'):
         # Recompress embedded images while preserving vectors, searchable text and widgets.
         from PIL import Image
         from pdf_content import _embedded_image_profile, _replace_image_preserving_order
@@ -964,7 +978,10 @@ def _modify(doc,pages,operation,options):
             drawing.commit()
         elif operation in ('redact','edit'):
             term = options.get('search',options.get('text',''))
-            rects = [rectangle({'rect':r},page) for r in options.get('rects',[])] if operation=='redact' and options.get('rects') else page.search_for(term) if term else []
+            if operation == 'redact' and reviewed_rects is not None:
+                rects = [rectangle({'rect':r},page) for r in reviewed_rects[i]]
+            else:
+                rects = [rectangle({'rect':r},page) for r in options.get('rects',[])] if operation=='redact' and options.get('rects') else page.search_for(term) if term else []
             if not term and not rects: raise ValueError('Informe o texto ou as áreas a remover.')
             replacement = _checked_text(options.get('replacement',''))
             font,_ = _font(options)
@@ -975,14 +992,23 @@ def _modify(doc,pages,operation,options):
                     from pdf_redaction import record_regions
                     record_regions(doc, redaction_audit, i, rects)
                     _remove_redacted_interactive(page,rects,term)
-            for rect in rects:
-                matches += 1
-                page.add_redact_annot(rect,fill=color(options.get('fill'),(1,1,1) if operation=='edit' else (0,0,0)))
-            if rects:
-                if operation=='edit': page.apply_redactions(images=0,graphics=0,text=0)
-                else:
-                    page.apply_redactions(images=2, graphics=2, text=0)
-                    redaction_audit['rectangles'][i] = [list(rect) for rect in rects]
+            # On rotated pages with a nonzero CropBox, MuPDF can paint the
+            # fill offset from the text it removes. Keep both operations in
+            # the unrotated coordinate system used for the rectangles, then
+            # restore the exact orientation before the independent audit.
+            rotation = page.rotation if operation=='redact' and rects else 0
+            if rotation: page.set_rotation(0)
+            try:
+                for rect in rects:
+                    matches += 1
+                    page.add_redact_annot(rect,fill=color(options.get('fill'),(1,1,1) if operation=='edit' else (0,0,0)))
+                if rects:
+                    if operation=='edit': page.apply_redactions(images=0,graphics=0,text=0)
+                    else:
+                        page.apply_redactions(images=2, graphics=2, text=0)
+                        redaction_audit['rectangles'][i] = [list(rect) for rect in rects]
+            finally:
+                if rotation: page.set_rotation(rotation)
             if operation=='edit' and replacement:
                 for rect in rects:
                     size=number(options.get('font_size',11),'Fonte',4,300)
@@ -1656,7 +1682,7 @@ def capabilities():
     pyhanko=importlib.util.find_spec('pyhanko') is not None
     tesseract=bool(shutil.which('tesseract'))
     return dict(
-        version='0.9.0',operations=list(TOOLS),
+        version='1.0.0',operations=list(TOOLS),
         dependencies=dict(office=bool(office),ocr=bool(shutil.which('ocrmypdf')),tesseract=tesseract,
                           html=importlib.util.find_spec('playwright') is not None,pyhanko=pyhanko,
                           java=bool(java),verapdf=jar_status=='verified'),

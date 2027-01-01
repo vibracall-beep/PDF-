@@ -6,6 +6,34 @@ umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail 'Requer macOS Apple Silicon, sem Rosetta.'
 [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]] || fail 'Requer macOS 26 ou posterior.'
+# PDF_MANAGER_V1
+# PDF_CHIP_FUNCTIONS_BEGIN
+pdf_chip_supported() {
+  local expression='^Apple M([4-9]|[1-9][0-9]{1,2})( Pro| Max| Ultra)?$'
+  [[ "$1" =~ $expression ]]
+}
+pdf_test_destination() {
+  # Only stage a fixture on the virtual validation runner. Installed apps
+  # enforce their own chip check on every ordinary launch, including copies.
+  [[ "$1" == 'Apple M1 (Virtual)' && "$2" == /* && "$2" != *'/../'* && "$2" != *'/./'* ]] || return 1
+  [[ "${GITHUB_ACTIONS:-}" == true && -n "${RUNNER_TEMP:-}" && "$RUNNER_TEMP" == /*/_temp ]] || return 1
+  case "$2" in
+    "$RUNNER_TEMP"/pdf-installed|"$RUNNER_TEMP"/pdf-cross-installed|"$RUNNER_TEMP"/pdf-binary-installed|"$RUNNER_TEMP"/PDF\ instalação\ */Aplicativos\ isolados) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+# PDF_CHIP_FUNCTIONS_END
+PDF_CHIP="$(/usr/sbin/sysctl -n machdep.cpu.brand_string 2>/dev/null)" || fail 'Não foi possível identificar o processador deste Mac.'
+PDF_TARGET="${3:-$HOME/Applications}"
+if [[ "${1:-}" == "--check-host" ]]; then PDF_TARGET="${2:-$HOME/Applications}"; fi
+if ! pdf_chip_supported "$PDF_CHIP"; then
+  if ! pdf_test_destination "$PDF_CHIP" "$PDF_TARGET"; then
+    printf '%s\n' 'Este PDF exige um Mac com Apple M4 ou superior. Nada foi instalado.' >&2
+    exit 78
+  fi
+  printf '%s\n' 'Apenas ensaio de instalação isolada em M1 virtual. A abertura normal requer M4 ou superior.'
+fi
+if [[ "${1:-}" == "--check-host" ]]; then exit 0; fi
 [[ $# -ge 2 && $# -le 3 ]] || fail 'Uso: bash install-binary.sh ARQUIVO-ou-URL-HTTPS SHA256 [PASTA-DESTINO]'
 PDF_PACKAGE_SOURCE="$1"
 PDF_EXPECTED_SHA="$2"
@@ -124,6 +152,11 @@ fi
 PDF_DISTRIBUTION="$PDF_EXTRACT/PDF-distribution"
 PDF_APP="$PDF_DISTRIBUTION/PDF.app"
 /usr/bin/codesign --verify --deep --strict "$PDF_APP"
+if [[ -n "${PDF_RELEASE_EXECUTABLE:-}" ]]; then
+  [[ ! -L "$PDF_APP" && ! -L "$PDF_APP/Contents" && ! -L "$PDF_APP/Contents/MacOS" && ! -L "$PDF_APP/Contents/MacOS/PDF" ]] || fail 'Estrutura do aplicativo inválida.'
+  PDF_RELEASE_CURRENT="$(/usr/bin/shasum -a 256 < "$PDF_APP/Contents/MacOS/PDF")"
+  [[ "${PDF_RELEASE_CURRENT%% *}" == "$PDF_RELEASE_EXECUTABLE" ]] || fail 'O aplicativo não é desta versão do instalador.'
+fi
 # This interpreter and updater are authenticated by the archive checksum and
 # bundle seal before first execution. No destination-side build or pip install.
 "$PDF_APP/Contents/Resources/runtime/bin/python3" \

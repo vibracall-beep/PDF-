@@ -585,6 +585,7 @@ unset PYTHONPATH PYTHONHOME
     for path in sorted(nested, key=lambda item: len(item.parts), reverse=True) + [app]:
         sign_if_needed(path, deep=True)
     subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], check=True)
+    subprocess.run([sys.executable, str(SCRIPTS/'build_manager.py'), str(app), str(output/'InstallerPayload.zip')], check=True)
     write_manifest(output, commit)
     return output
 

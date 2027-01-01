@@ -58,6 +58,8 @@ def validate_steps(steps, tools, pdf_operations, *, batch=False):
             raise ValueError(f"{operation}: esta operação não possui um contrato aprovado para fluxos.")
         if not isinstance(step.get("options", {}), dict):
             raise ValueError(f"As opções da etapa {index + 1} devem ser um objeto JSON.")
+        if operation == "redact" and "privacy_selection" in step.get("options", {}):
+            raise ValueError("A ocultação de sugestões exige revisão individual fora do fluxo.")
         if operation == "pdfa":
             if index != len(steps)-1:
                 raise ValueError("A conversão PDF/A deve ser a última etapa para manter a validação do arquivo.")

@@ -80,6 +80,7 @@ enum ReaderAnnotationStyle {
     @Published var message = "" {
         didSet { showsDocumentIdentity = false }
     }
+    let processingLog = ProcessingLog()
     @Published var busy = false
     @Published var section = "Início"
     @Published var recentURLs: [URL] = []
@@ -156,7 +157,7 @@ enum ReaderAnnotationStyle {
     private let recoveryStore: RecoveryStore
     private let automaticRecoveryPermitted: Bool
     private let transientDefaultsSuite: String?
-    private let thumbnails = NSCache<NSNumber, NSImage>()
+    private let thumbnails = ReaderThumbnailStore()
 
     init(defaults: UserDefaults = .standard, recoveryStore: RecoveryStore = .shared, enableRecoveryPolling: Bool = true) {
         let automation = CommandLine.arguments.contains { ["--smoke-test", "--render-preview", "--benchmark", "--vision-audit", WindowSceneLifecycleAudit.argument].contains($0) }
@@ -168,7 +169,6 @@ enum ReaderAnnotationStyle {
         self.recoveryStore = automation && recoveryStore === RecoveryStore.shared
             ? RecoveryStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("PDF-Automation-Recovery-\(UUID().uuidString)")) : recoveryStore
         recentURLs = (self.defaults.stringArray(forKey:"recentDocuments") ?? []).map { URL(fileURLWithPath:$0) }
-        thumbnails.countLimit = 150
         if enableRecoveryPolling && !automation { recoveryTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pollSessions() }
         } }
@@ -976,11 +976,7 @@ enum ReaderAnnotationStyle {
         message = "Marcadores importados para a versão verificada do documento."
     }
     func thumbnail(_ index:Int) -> NSImage? {
-        let key = NSNumber(value:index)
-        if let image = thumbnails.object(forKey:key) { return image }
-        guard let page = document?.page(at:index) else { return nil }
-        let image = page.thumbnail(of:CGSize(width:120,height:160), for:.cropBox)
-        thumbnails.setObject(image, forKey:key); return image
+        thumbnails.thumbnail(document: document, sessionID: activeSessionID, revision: annotationRevision, index: index)
     }
     func openResult(_ url:URL) {
         if url.pathExtension.lowercased() == "pdf" { open(url:url) } else { NSWorkspace.shared.open(url) }
@@ -1104,6 +1100,7 @@ enum ReaderAnnotationStyle {
         do { child = try OwnedChildProcess(configuration: task) }
         catch { try? runtimeLease?.close(); input.close(); busy = false; process = nil; fail("Não foi possível iniciar o motor: \(error.localizedDescription)"); return }
         process = child
+        processingLog.begin(job,operation:operation,count:inputs.count)
         // The worker is explicitly awaited during application termination.
         // Output is bounded and nonblocking, so an inherited pipe cannot delay
         // completion forever after this exact engine child has exited.
@@ -1121,6 +1118,7 @@ enum ReaderAnnotationStyle {
                               let total = event["total"] as? Int, total > 0, completed >= 0, completed <= total else { continue }
                         DispatchQueue.main.async { [weak self] in
                             guard self?.activeJob == job, self?.cancelled == false else { return }
+                            self?.processingLog.progress(job,done:completed,total:total)
                             progress?(completed, total)
                         }
                     }
@@ -1144,14 +1142,17 @@ enum ReaderAnnotationStyle {
             self.busy = exit == nil
             if exit != nil { self.process = nil }
             if executionError == nil, exit?.status == 0, exit?.signalled == false, FileManager.default.fileExists(atPath: output.path) {
+                self.processingLog.end(job,.finished)
                 self.lastOutput = output; self.message = "Concluído: \(output.lastPathComponent)"
                 completion?(.success(output))
             } else if self.cancelled && executionError == nil {
+                self.processingLog.end(job,FileManager.default.fileExists(atPath:output.path) ? .review : .cancelled)
                 if FileManager.default.fileExists(atPath: output.path) {
                     self.lastOutput = output; self.message = "Cancelamento solicitado. Há um resultado no destino; verifique o arquivo antes de continuar."
                 } else { self.message = "Operação cancelada. Os arquivos de origem foram preservados." }
                 completion?(.failure(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)))
             } else {
+                self.processingLog.end(job,.failed)
                 let lastJSON = raw.split(separator: "\n").reversed().compactMap { line -> [String: Any]? in
                     guard let data = String(line).data(using: .utf8) else { return nil }
                     return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]

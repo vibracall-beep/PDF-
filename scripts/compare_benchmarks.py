@@ -50,6 +50,38 @@ def load(path):
     repetitions = value.get('repetitions')
     if type(repetitions) is not int or not 2 <= repetitions <= 100:
         raise ValueError('Exija ao menos duas medições, sem contar aquecimento.')
+    if 'readerMode' in value or 'ioBlockBytes' in value:
+        expected_mode = 'pagewise' if value['sourceBytes'] > 1_073_741_824 or value['pageCount'] > 2000 else 'pdfkit'
+        if (value.get('readerMode') != expected_mode or type(value.get('ioBlockBytes')) is not int
+                or value.get('ioBlockBytes') != 1_048_576):
+            raise ValueError('Método de leitura ou tamanho do bloco incompatível com a amostra.')
+    evidence = value.get('computeEvidence', {})
+    if not isinstance(evidence, dict):
+        raise ValueError('O registro de processamento não é um objeto.')
+    if 'metal4Supported' in evidence or 'metal4QueueCreated' in evidence:
+        supports = evidence.get('metal4Supported')
+        queue = evidence.get('metal4QueueCreated')
+        if type(supports) is not bool or type(queue) is not bool or (queue and not supports):
+            raise ValueError('Evidência inconsistente de compatibilidade com Metal 4.')
+    if 'contrastSampling' in value:
+        sampling = value['contrastSampling']
+        if not isinstance(sampling, dict) or sampling.get('algorithm') != 'vImage-gray8-512-p005-p995-v1':
+            raise ValueError('Método de luminosidade desconhecido.')
+        profile = sampling.get('profile')
+        times = sampling.get('milliseconds')
+        if (not isinstance(profile, dict) or type(profile.get('blackPoint')) is not int
+                or type(profile.get('whitePoint')) is not int
+                or not 0 <= profile['blackPoint'] <= profile['whitePoint'] <= 255
+                or type(profile.get('gain')) not in (float, int) or not 1 <= profile['gain'] <= 1.65
+                or type(profile.get('offset')) not in (float, int) or not 0 <= profile['offset'] <= 0.09
+                or not isinstance(times, list) or len(times) != repetitions
+                or any(type(t) not in (float, int) or not math.isfinite(t) or t <= 0 for t in times)):
+            raise ValueError('Amostra de luminosidade incompleta ou inválida.')
+        span = profile['whitePoint'] - profile['blackPoint']
+        gain = 1 if span < 12 else min(1.65, max(1, 188 / span))
+        offset = 0 if span < 12 else min(0.09, max(0, (220 - profile['whitePoint']) / 800))
+        if not math.isclose(gain, profile['gain']) or not math.isclose(offset, profile['offset']):
+            raise ValueError('Os parâmetros de luminosidade não correspondem aos quantis registrados.')
     metrics = value.get('metrics')
     if not isinstance(metrics, list) or not metrics:
         raise ValueError('Não há medições.')
@@ -99,6 +131,19 @@ def compare(baseline, candidate):
     for key in required:
         if key not in first or key not in second or first[key] != second[key]:
             raise ValueError('Comparação recusada: entradas, hardware ou método diferem em ' + key + '.')
+    for key in ('readerMode', 'ioBlockBytes'):
+        if first.get(key) != second.get(key):
+            raise ValueError('Comparação recusada por diferença no método de leitura.')
+    for key in ('metal4Supported', 'metal4QueueCreated'):
+        if first.get('computeEvidence', {}).get(key) != second.get('computeEvidence', {}).get(key):
+            raise ValueError('A disponibilidade registrada de Metal 4 não coincide.')
+    luminance = None
+    if 'contrastSampling' in first or 'contrastSampling' in second:
+        a, b = first.get('contrastSampling', {}), second.get('contrastSampling', {})
+        if a.get('algorithm') != b.get('algorithm') or a.get('profile') != b.get('profile'):
+            raise ValueError('Os métodos ou perfis de luminosidade não coincidem.')
+        luminance = dict(algorithm=a['algorithm'], baseline_median_ms=median(a['milliseconds']),
+                         candidate_median_ms=median(b['milliseconds']))
     for key in ('resourcePolicy', 'resourcePolicyAtStart', 'lowPowerMode', 'lowPowerModeAtStart', 'lowPowerModeAtEnd',
                 'thermalLevelAtStart', 'thermalLevelAtEnd'):
         if first.get(key) != second.get(key):
@@ -121,6 +166,7 @@ def compare(baseline, candidate):
                             backend_evidence_changed=different_backend))
     return dict(schema_version=1, baseline_report_sha256=first_hash, candidate_report_sha256=second_hash,
                 source_sha256=first['sourceSHA256'], processor=first['processor'], results=results,
+                luminance_sampling=luminance,
                 scope='Comparação descritiva de amostras com método por operação e condições registradas equivalentes. A identidade física do Mac não é atestada pelos nomes do processador/GPU; relatórios antigos podem não conter todas as condições de energia. Não comprova significância estatística, qualidade equivalente, consumo de energia ou superioridade de mercado.')
 
 

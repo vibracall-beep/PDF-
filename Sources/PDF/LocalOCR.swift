@@ -11,6 +11,9 @@ struct OCRPageEvidence: Codable, Sendable {
     let page: Int
     let backend: String
     let fallbackReason: String?
+    var reusedFrom: Int? = nil
+    var preparedAhead: Bool? = nil
+    var contrastRenderer: String? = nil
 }
 
 struct OCRPDFResult: Sendable {
@@ -53,9 +56,11 @@ enum LocalOCR {
 }
 
 enum LocalOCRPDF {
-    static func create(data: Data, language: String, enhanceContrast: Bool = false, cancellation: NativeCancellation,
+    static func create(data: Data, language: String, enhanceContrast: Bool = false, adaptiveContrast: Bool = false,
+                       cancellation: NativeCancellation,
                        progress: @escaping @Sendable (Int, Int) -> Void) throws -> OCRPDFResult {
-        try SearchablePDFRenderer.create(data: data, enhanceContrast: enhanceContrast, cancellation: cancellation,
+        try SearchablePDFRenderer.create(data: data, enhanceContrast: enhanceContrast, adaptiveContrast: adaptiveContrast,
+                                         cancellation: cancellation,
                                          progress: progress) { image in
             try LocalOCR.recognize(image, language: language, cancellation: cancellation)
         }

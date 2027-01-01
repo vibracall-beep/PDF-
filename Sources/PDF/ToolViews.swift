@@ -185,10 +185,12 @@ struct ToolConfigurationView: View {
     @State private var dpi = 150
     @State private var quality = 80
     @State private var recompressImages = false
+    @State private var adaptiveCompression = false
     @State private var fontSize = 14.0
     @State private var fontName = "helv"
     @State private var numberFormat = "{n} / {total}"
     @State private var redactMode = "text"
+    @State private var reviewingPrivacy = false
     @State private var margin = 24.0
     @State private var opacity = 1.0
     @State private var position = "top-left"
@@ -278,6 +280,11 @@ struct ToolConfigurationView: View {
             Divider()
             HStack { Button("Cancelar") { dismiss() }; Spacer(); Button("Escolher destino e executar…") { perform() }.buttonStyle(.borderedProminent).disabled(model.busy) }.padding(20)
         }.frame(width:690,height:730)
+        .sheet(isPresented:$reviewingPrivacy) {
+            if let source = inputs.first {
+                PrivacyReviewView(source:source, pages:pages, password:password).environmentObject(model)
+            }
+        }
         .onAppear {
             if tool.id == "markdown" { structureSource = "vector" }
             if tool.id == "fill-forms" { formMode = "fill" }
@@ -353,6 +360,7 @@ struct ToolConfigurationView: View {
         v.numberFormat = numberFormat; v.degrees = degrees; v.dpi = dpi; v.quality = quality; v.startNumber = startNumber
         v.fontSize = fontSize; v.margin = margin; v.opacity = opacity; v.lineWidth = lineWidth
         v.x = x; v.y = y; v.width = width; v.height = height; v.recompressImages = recompressImages
+        v.adaptiveCompression = tool.id == "compress" && recompressImages && adaptiveCompression ? true : nil
         v.fitWidth = fitWidth; v.transparentPNG = transparentPNG; v.flattenAnnotations = flattenAnnotations
         v.flattenWidgets = flattenWidgets; v.textBox = textBox
         v.structureSource = structureSource; v.structureDPI = structureDPI; v.structureMinimumConfidence = structureMinimumConfidence
@@ -371,6 +379,7 @@ struct ToolConfigurationView: View {
         numberFormat = v.numberFormat; degrees = v.degrees; dpi = v.dpi; quality = v.quality; startNumber = v.startNumber
         fontSize = v.fontSize; margin = v.margin; opacity = v.opacity; lineWidth = v.lineWidth
         x = v.x; y = v.y; width = v.width; height = v.height; recompressImages = v.recompressImages
+        adaptiveCompression = v.adaptiveCompression ?? false
         fitWidth = v.fitWidth; transparentPNG = v.transparentPNG; flattenAnnotations = v.flattenAnnotations
         flattenWidgets = v.flattenWidgets; textBox = v.textBox
         structureSource = v.structureSource ?? (tool.id == "markdown" ? "vector" : "auto"); structureDPI = v.structureDPI ?? 200
@@ -474,7 +483,14 @@ struct ToolConfigurationView: View {
             Picker("Editar",selection:$editMode) { Text("Adicionar texto").tag("text"); Text("Substituir texto").tag("edit"); Text("Inserir imagem").tag("image"); Text("Desenhar forma").tag("shape") }.accessibilityLabel("Editar")
         }
         if ["text","watermark","redact","edit"].contains(operation) {
-            if operation == "redact" { Picker("Remover",selection:$redactMode) { Text("Ocorrências de texto").tag("text"); Text("Área com texto e gráficos").tag("area") }.pickerStyle(.segmented) }
+            if operation == "redact" {
+                VStack(alignment:.leading, spacing:5) {
+                    Button("Revisar dados pessoais…", systemImage:"person.text.rectangle") { reviewingPrivacy = true }
+                        .disabled(inputs.count != 1 || model.busy).accessibilityIdentifier("pdf.privacy.review")
+                    Text("Confira documentos, e-mails e telefones na página antes de ocultar. Se necessário, informe as páginas e a senha de origem antes de abrir a revisão.").font(.caption).foregroundStyle(.secondary)
+                }
+                Picker("Remover",selection:$redactMode) { Text("Ocorrências de texto").tag("text"); Text("Área com texto e gráficos").tag("area") }.pickerStyle(.segmented)
+            }
             if operation == "watermark" { Picker("Marca",selection:$watermarkMode) { Text("Texto").tag("text"); Text("Imagem").tag("image") }.pickerStyle(.segmented) }
             if (operation != "watermark" || watermarkMode == "text") && (operation != "redact" || redactMode == "text") { TextField(operation == "edit" || operation == "redact" ? "Texto a localizar" : "Texto",text:$text).textFieldStyle(.roundedBorder) }
             if operation == "edit" { TextField("Substituir por",text:$replacement).textFieldStyle(.roundedBorder); Text("A substituição pode alterar a diagramação. Revise a cópia gerada.").font(.caption).foregroundStyle(.secondary) }
@@ -497,7 +513,16 @@ struct ToolConfigurationView: View {
         if operation == "rotate" { Picker("Rotação",selection:$degrees) { Text("90°").tag(90); Text("180°").tag(180); Text("270°").tag(270) }.pickerStyle(.segmented) }
         if operation == "compress" {
             Toggle("Reduzir resolução das imagens",isOn:$recompressImages)
-            if recompressImages { Stepper("Resolução: \(dpi) DPI",value:$dpi,in:72...300,step:12); Stepper("Qualidade JPEG: \(quality)%",value:$quality,in:20...95,step:5) }
+            if recompressImages {
+                Toggle("Compressão adaptativa de fotografias", isOn: $adaptiveCompression)
+                    .accessibilityIdentifier("pdf.compress.adaptive")
+                Stepper("Resolução: \(dpi) DPI",value:$dpi,in:72...300,step:12)
+                Stepper("Qualidade JPEG: \(quality)%",value:$quality,in:20...95,step:5)
+                if adaptiveCompression {
+                    Text("Só reduz imagens com características fotográficas e economia de espaço. Evita traços finos, texto e gráficos detectados. A identificação é estimada. Revise a cópia antes de compartilhar.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Text("Sem redução de imagens, a otimização preserva a qualidade. O tamanho final depende do conteúdo.").font(.caption).foregroundStyle(.secondary)
         }
         if ["jpg","png"].contains(operation) {
@@ -836,7 +861,11 @@ struct ToolConfigurationView: View {
         if needsRectangle { options["rect"] = [x,y,x+width,y+height] }
         if operation == "shape" { options["shape"] = shape; options["color"] = color.hexRGB; options["fill"] = fill.hexRGB; options["line_width"] = lineWidth; options["opacity"] = opacity }
         if operation == "rotate" { options["degrees"] = degrees }
-        if operation == "compress" && recompressImages { options["image_dpi"] = dpi; options["quality"] = quality }
+        if operation == "compress" && recompressImages {
+            options["image_dpi"] = dpi
+            options["quality"] = quality
+            if adaptiveCompression { options["adaptive_compression"] = true }
+        }
         if ["jpg","png"].contains(operation) { options["dpi"] = dpi; options["mode"] = imageExportMode }
         if operation == "png" { options["alpha"] = transparentPNG }
         if operation == "flatten" {

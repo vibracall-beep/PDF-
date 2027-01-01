@@ -2,6 +2,10 @@ import Foundation
 import Dispatch
 import SwiftUI
 
+extension Notification.Name {
+    static let pdfPageCachePressure = Notification.Name("PDF.reader.release-optional-page-cache")
+}
+
 /// Dispatch reports transitions, not a live free-memory counter. Never label
 /// an initial absence of alerts as a measurement of available physical RAM.
 enum PDFMemoryPressure: String, Codable, Sendable, CaseIterable {
@@ -41,6 +45,11 @@ private final class PDFPressureMonitor: @unchecked Sendable {
             self.lock.lock()
             self.level = next
             self.lock.unlock()
+            if next == .warning || next == .critical {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .pdfPageCachePressure, object: nil)
+                }
+            }
         }
         source.resume()
     }
@@ -62,6 +71,23 @@ struct PerformanceBudget: Codable, Equatable, Sendable {
     let constrained: Bool
     var memoryPressure: PDFMemoryPressure? = nil
     var inferenceBatchSize: Int? = nil
+
+    var readerImageBytes: Int {
+        guard memoryPressure != .critical else { return 0 }
+        let ceiling = constrained ? 8 : (mode == "responsive" ? 24 : 64)
+        return Int(min(memoryBudgetBytes / 64, UInt64(ceiling * 1_048_576)))
+    }
+
+    var ocrResultBytes: Int {
+        guard !constrained else { return 0 }
+        return Int(min(memoryBudgetBytes / 256, 16 * 1_048_576))
+    }
+
+    /// At most one next page. Leave room for the PDF source, OCR engine and
+    /// two working images, even at the maximum page raster size of 3200².
+    var mayPrepareNextPage: Bool {
+        !constrained && mode != "responsive" && workerCount >= 2 && memoryBudgetBytes >= 1_073_741_824
+    }
 
     static func make(mode: String, processors: Int, memory: UInt64,
                      lowPower: Bool, thermalLevel: Int,
@@ -128,6 +154,7 @@ struct PerformancePolicyView: View {
                     Text("Próxima tarefa de OCR em lote").font(.caption).foregroundStyle(.secondary)
                     Text("Até \(PortugueseCount.label(budget.workerCount, "processo", "processos")) e \(PortugueseCount.label(budget.threadsPerWorker, "thread por processo", "threads por processo")) nas bibliotecas compatíveis.")
                     Text("Pesquisa local com Core ML em grupos de até \(PortugueseCount.label(budget.inferenceBatchSize ?? 1, "trecho", "trechos")).")
+                    Text("Miniaturas em memória até \(budget.readerImageBytes / 1_048_576) MiB · \(budget.mayPrepareNextPage ? "OCR com preparação antecipada" : "OCR página por página")")
                     Label(pressure.description, systemImage: budget.constrained ? "gauge.with.dots.needle.33percent" : "memorychip")
                     Text("Estado térmico \(thermal(process.thermalState.rawValue)) · Economia de energia \(process.isLowPowerModeEnabled ? "ativa" : "inativa")")
                 }
@@ -195,6 +222,13 @@ enum PerformancePolicyAuditChecks {
                                 if pressure == .warning || thermal == 1 {
                                     try require(budget.workerCount <= 2 && budget.threadsPerWorker == 1 && (budget.inferenceBatchSize ?? 3) <= 2)
                                 }
+                                try require((0...67_108_864).contains(budget.readerImageBytes))
+                                try require((0...16_777_216).contains(budget.ocrResultBytes))
+                                if budget.constrained {
+                                    try require(!budget.mayPrepareNextPage && budget.ocrResultBytes == 0)
+                                }
+                                if mode == "responsive" { try require(!budget.mayPrepareNextPage) }
+                                if pressure == .critical { try require(budget.readerImageBytes == 0) }
                                 count += 1
                             }
                         }

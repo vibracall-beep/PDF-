@@ -36,14 +36,15 @@ private final class BenchmarkJob: @unchecked Sendable {
             lock.lock(); process = nil; lock.unlock()
         }
         let deadline = DispatchWorkItem { [weak self] in self?.cancel(deadline: true) }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 600, execute: deadline)
+        let maximumTime: Double = !aiAudit && (pages > 2_000 || input != nil) ? 3_600 : 600
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + maximumTime, execute: deadline)
         defer { deadline.cancel() }
         var diagnostic = Data()
         let exit = try owned.collectOutput(from: pipe.fileHandleForReading) { chunk in
             if diagnostic.count < 65_536 { diagnostic.append(chunk.prefix(65_536-diagnostic.count)) }
         }
         lock.lock(); let wasCancelled = cancelled, expired = timedOut; lock.unlock()
-        if expired { throw NSError(domain:"PDF.Benchmark",code:2,userInfo:[NSLocalizedDescriptionKey:aiAudit ? "A avaliação de IA ultrapassou 10 minutos e foi encerrada. Nenhuma aprovação de qualidade foi produzida." : "O benchmark ultrapassou 10 minutos e foi encerrado."]) }
+        if expired { throw NSError(domain:"PDF.Benchmark",code:2,userInfo:[NSLocalizedDescriptionKey:aiAudit ? "A avaliação de IA ultrapassou 10 minutos e foi encerrada. Nenhuma aprovação de qualidade foi produzida." : "O benchmark ultrapassou \(Int(maximumTime / 60)) minutos e foi encerrado."]) }
         if wasCancelled { throw CancellationError() }
         guard exit.status == 0, !exit.signalled else {
             throw NSError(domain:"PDF.Benchmark",code:Int(exit.status),userInfo:[NSLocalizedDescriptionKey:String(data:diagnostic,encoding:.utf8) ?? "O benchmark não pôde ser concluído."])
@@ -149,9 +150,9 @@ struct BenchmarkView: View {
                             if input != nil { Button("Usar amostra") { input = nil } }
                         }
                         if input == nil {
-                            Picker("Páginas da amostra",selection:$pages) { Text("100").tag(100); Text("500").tag(500); Text("1.000").tag(1000) }.pickerStyle(.segmented)
+                            Picker("Páginas da amostra",selection:$pages) { Text("100").tag(100); Text("500").tag(500); Text("1.000").tag(1000); Text("10.000").tag(10000) }.pickerStyle(.segmented)
                         }
-                        Text("A entrada é copiada para uma pasta temporária privada. Nenhum arquivo original é alterado e nenhum documento é enviado à rede.").font(.caption).foregroundStyle(.secondary)
+                        Text("PDFs locais de até 8 GiB. A medição usa uma cópia privada temporária. Para mais de 2.000 páginas ou 1 GiB, a busca e a extração percorrem uma página por vez.").font(.caption).foregroundStyle(.secondary)
                     }.padding(10)
                 }.disabled(controller.busy || aiController.busy)
                 HStack {
@@ -232,6 +233,10 @@ struct BenchmarkView: View {
                 }
             }
             Text(report.virtualization).font(.callout).foregroundStyle(.secondary)
+            if report.readerMode == "pagewise" {
+                Text("Leitura por página e cópia em blocos de 1 MiB. A abertura e a renderização ainda dependem dos recursos do PDFKit.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if !report.processorIdentifiesM4OrLater { Text("O processador informado pelo sistema não é identificado como M4 ou superior. Os resultados pertencem ao equipamento acima.").font(.callout).foregroundStyle(.secondary) }
             ForEach(report.metrics) { metric in
                 VStack(alignment:.leading,spacing:6) {
@@ -265,6 +270,16 @@ struct BenchmarkView: View {
                     Text("Medições independentes").font(.headline)
                     Text(evidence.gpuDescription)
                     Text(evidence.modelDescription)
+                    if let supported = evidence.metal4Supported, let queue = evidence.metal4QueueCreated {
+                        Text(queue ? "Fila Metal 4 criada no teste de compatibilidade. O filtro medido usa Core Image na fila Metal convencional." :
+                              (supported ? "Metal 4 anunciado pelo sistema. A criação da fila não foi confirmada." : "O dispositivo não anunciou suporte à família Metal 4."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let sample = report.contrastSampling, !sample.milliseconds.isEmpty {
+                        let mean = sample.milliseconds.reduce(0, +) / Double(sample.milliseconds.count)
+                        Text(String(format: "Accelerate · análise da primeira página em %.3f ms em média. Contraste sugerido %.2f.", mean, sample.profile.gain))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if let topics = evidence.topics {
                         Text(topics.summary)
                         Text("Core ML no modo adaptativo · \(topics.batchCalls.reduce(0, +)) lotes · \(topics.individualCalls.reduce(0, +)) chamadas individuais · \(topics.fallbackCounts.reduce(0, +)) falhas de lote recuperadas.")

@@ -47,8 +47,12 @@ enum GPUImageProcessor {
         try render(image, contrast: contrast).image
     }
 
-    static func render(_ image: CGImage, contrast: Double = 1.12,
+    static func render(_ image: CGImage, contrast: Double = 1.12, brightness: Double = 0.01,
                        budget: PerformanceBudget = AdaptivePerformance.current) throws -> ContrastFrame {
+        guard brightness.isFinite, (-1...1).contains(brightness) else {
+            throw NSError(domain: "PDF.ImageProcessing", code: 4,
+                          userInfo: [NSLocalizedDescriptionKey: "O brilho precisa estar entre −1 e 1."])
+        }
         guard contrast.isFinite, (0...4).contains(contrast) else {
             throw NSError(domain: "PDF.ImageProcessing", code: 3,
                           userInfo: [NSLocalizedDescriptionKey: "O contraste precisa estar entre 0 e 4."])
@@ -61,7 +65,7 @@ enum GPUImageProcessor {
         filter.setValue(input, forKey: kCIInputImageKey)
         filter.setValue(contrast, forKey: kCIInputContrastKey)
         filter.setValue(0.0, forKey: kCIInputSaturationKey)
-        filter.setValue(0.01, forKey: kCIInputBrightnessKey)
+        filter.setValue(brightness, forKey: kCIInputBrightnessKey)
         // OCR receives a defined interleaved 8-bit RGB image rather than a
         // context-dependent floating-point or extended-range output format.
         guard let result = filter.outputImage, let outputSpace = CGColorSpace(name: CGColorSpace.sRGB) else {

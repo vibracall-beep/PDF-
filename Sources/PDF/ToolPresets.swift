@@ -21,6 +21,7 @@ struct ToolStyleOptions: Codable, Equatable {
     var tableDetection: String?
     var structureDeskew: Bool?
     var archiveProfile: String?
+    var adaptiveCompression: Bool?
 
     static let supportedTools: Set<String> = ["edit","compare","powerpoint","watermark","redact","crop","jpg","png","images","txt-pdf","epub-pdf","csv-pdf","excel-pdf","rotate","compress","numbers","signature","ocr","pdfa","flatten","word","excel","markdown","forms","fill-forms"]
 
@@ -51,6 +52,7 @@ struct ToolStyleOptions: Codable, Equatable {
         try check(!numberFormat.isEmpty && numberFormat.count <= 120)
         if ["txt-pdf","epub-pdf"].contains(toolID) { try check(fontSize <= 72 && pageSize != "original") }
         if toolID == "compress" { try check(dpi <= 300) }
+        if adaptiveCompression == true { try check(toolID == "compress" && recompressImages) }
         if toolID == "flatten" { try check(flattenAnnotations || flattenWidgets) }
     }
 }

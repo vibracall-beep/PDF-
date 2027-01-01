@@ -72,6 +72,8 @@ struct ComputeEvidence: Codable, Sendable {
     let input: String
     var topics: TopicThroughput? = nil
     var unifiedMemory: Bool? = nil
+    var metal4Supported: Bool? = nil
+    var metal4QueueCreated: Bool? = nil
     var metalRecommendedBytes: UInt64? = nil
     var metalAllocatedBytesAtEnd: UInt64? = nil
     var gpuDescription: String {
@@ -109,6 +111,10 @@ struct ComputeEvidence: Codable, Sendable {
         }
         let throughput = try TopicThroughput.measure(classifier: classifier, repetitions: repetitions, check: check)
         let gpu = AppleHardware.metalDevice
+        let metal4 = gpu?.supportsFamily(.metal4) ?? false
+        // This probe tests queue creation. The command timed below is the
+        // Core Image operation on the regular Metal command queue.
+        let queueReady = metal4 && gpu?.makeMTL4CommandQueue() != nil
         var samples: [Double] = []
         var reason: String?
         if let device = gpu, let queue = device.makeCommandQueue(),
@@ -161,6 +167,7 @@ struct ComputeEvidence: Codable, Sendable {
             neuralEngineAvailable: ane, predictionMilliseconds: predictions, neuralEngineUtilizationMeasured: false,
             input: "CIColorControls 1024x1024 RGBA8 + DocumentTopic v1. Uma execução prévia para aquecimento e oito temas distintos nas duas rotas de classificação.",
             topics: throughput, unifiedMemory: gpu?.hasUnifiedMemory,
+            metal4Supported: metal4, metal4QueueCreated: queueReady,
             metalRecommendedBytes: gpu?.recommendedMaxWorkingSetSize,
             metalAllocatedBytesAtEnd: gpu.map { UInt64(max(0, $0.currentAllocatedSize)) })
     }

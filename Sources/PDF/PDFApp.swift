@@ -97,11 +97,31 @@ let tools: [Tool] = [
     .init(id:"measure", name:"Medir com escala", icon:"ruler", detail:"Calcule distâncias, perímetros e áreas com escala definida.", category:"Produção"),
     .init(id:"automation", name:"Automação do Mac", icon:"gearshape.2", detail:"Execute fluxos em pastas monitoradas e use os Serviços do Finder.", category:"Automatizar"),
     .init(id:"blank", name:"Novo PDF em branco", icon:"doc.badge.plus", detail:"Defina o papel, a orientação e a quantidade de páginas.", category:"Editar"),
-    .init(id:"properties", name:"Propriedades e privacidade", icon:"doc.text.magnifyingglass", detail:"Revise metadados, anexos e texto oculto ou crie uma cópia visual.", category:"Editar")
+    .init(id:"properties", name:"Propriedades e privacidade", icon:"doc.text.magnifyingglass", detail:"Revise metadados, anexos e texto oculto ou crie uma cópia visual.", category:"Editar"),
+    .init(id:"document-analysis", name:"Análise financeira e jurídica", icon:"chart.bar.doc.horizontal", detail:"Confira valores, prazos, contratos e divergências com referências às páginas.", category:"Automatizar"),
+    .init(id:"document-vault", name:"Cofre de documentos", icon:"lock.doc", detail:"Guarde cópias protegidas e recupere os PDFs originais com uma senha.", category:"Proteger"),
+    .init(id:"processing", name:"Central de processamento", icon:"list.bullet.rectangle", detail:"Confira as tarefas do motor, pause a fila ou mude a prioridade de arquivos.", category:"Automatizar"),
+    .init(id:"large-reader", name:"Leitor de PDFs grandes", icon:"doc.viewfinder", detail:"Abra documentos extensos em modo de leitura e pesquise o texto por página.", category:"Organizar")
 ]
 
 @main enum PDFEntryPoint {
     @MainActor static func main() {
+        let launch = CommandLine.arguments
+        if launch == [launch[0], "--machine-check"] {
+            print(MacEligibility.chip + (MacEligibility.supported ? " · compatível" : " · incompatível"))
+            exit(MacEligibility.supported ? 0 : 78)
+        }
+        guard MacEligibility.supported || MacEligibility.diagnostic(launch, processor: MacEligibility.chip) else {
+            fputs(MacEligibility.explanation + "\n", stderr)
+            if launch.count == 1 {
+                _ = NSApplication.shared
+                let alert = NSAlert()
+                alert.messageText = "Mac incompatível"
+                alert.informativeText = MacEligibility.explanation + "\n" + MacEligibility.chip
+                alert.runModal()
+            }
+            exit(78)
+        }
         PreviewStartupTrace.record("entrypoint begin; acquire bundle lease")
         do { try BundleRuntimeLease.activate() }
         catch {
@@ -220,6 +240,17 @@ struct PDFApp: App {
         } catch {
             CIDiagnostics.record(String(describing:error),level:"error",title:"PDF preview")
             FileHandle.standardError.write(Data("PDF initialization failed: \(error)\n".utf8)); exit(1)
+        }
+        if CommandLine.arguments.dropFirst().first == "--stress-audit" {
+            do {
+                let args = CommandLine.arguments
+                guard args.count == 3, !args[2].hasPrefix("-") else { throw RecoveryError.invalidRecord }
+                try LargePDFAudit.run(directory: URL(fileURLWithPath: args[2], isDirectory: true))
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data("PDF stress audit failed: \(error)\n".utf8))
+                exit(1)
+            }
         }
         if let index = CommandLine.arguments.firstIndex(of:"--benchmark") {
             do {
@@ -441,6 +472,10 @@ struct ContentView: View {
         case "Pages para PDF": PagesConversionView()
         case "Sign.com": ExternalSigningView()
         case "Desempenho": BenchmarkView()
+        case "Análise financeira e jurídica": DocumentAnalysisView()
+        case "Cofre de documentos": DocumentVaultView()
+        case "Processamento": ProcessingCenterView(log:model.processingLog)
+        case "Leitor grande": LargePDFView()
         case "Verificação": VerificationView(initialMode:verificationMode).id(verificationMode)
         case "Editor avançado": AdvancedContentEditorView()
         case "Revisão OCR": OCRReviewView()
@@ -577,6 +612,10 @@ struct ContentView: View {
         case "share": model.section = "Compartilhar"
         case "sign-service": model.section = "Sign.com"
         case "benchmark": model.section = "Desempenho"
+        case "document-analysis": model.section = "Análise financeira e jurídica"
+        case "document-vault": model.section = "Cofre de documentos"
+        case "processing": model.section = "Processamento"
+        case "large-reader": model.section = "Leitor grande"
         case "digital-sign": verificationMode = "sign"; model.section = "Verificação"
         case "verify-signatures": verificationMode = "verify"; model.section = "Verificação"
         case "validate-pdfa": verificationMode = "pdfa"; model.section = "Verificação"

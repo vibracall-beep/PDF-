@@ -136,6 +136,7 @@ let tools: [Tool] = [
         let arguments = CommandLine.arguments
         if arguments.count == 2 && arguments[1] == "--compute-audit" {
             do {
+                try PrivacyReviewAudit.run()
                 try DocumentTopicModel.verifyInstalled()
                 try LocalReading.audit()
                 let result = try ComputeEvidence.run(repetitions: 3) {}

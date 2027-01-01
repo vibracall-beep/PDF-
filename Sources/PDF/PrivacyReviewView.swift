@@ -104,11 +104,11 @@ private enum PrivacyRaster {
         let width = Int(((rotated ? box.height : box.width) * scale).rounded())
         let height = Int(((rotated ? box.width : box.height) * scale).rounded())
         let target = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
-        guard min(width, height) >= 4,
+        guard min(width, height) >= 4, let space = CGColorSpace(name:CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw PrivacyFailure.render }
-        context.setFillColor(gray: 1, alpha: 1)
+                                      bytesPerRow: width * 4, space: space,
+                                      bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else { throw PrivacyFailure.render }
+        context.setFillColor(red:1,green:1,blue:1,alpha:1)
         context.fill(target)
         context.concatenate(source.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: false))
         context.drawPDFPage(source)
@@ -376,7 +376,7 @@ enum PrivacyReviewAudit {
         guard let consumer = CGDataConsumer(data: data as CFMutableData),
               let ctx = CGContext(consumer: consumer, mediaBox: &size, nil) else { throw PrivacyFailure.render }
         ctx.beginPDFPage(nil)
-        ctx.setFillColor(gray: 0, alpha: 1)
+        ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
         ctx.fill(CGRect(x: 40, y: 120, width: 80, height: 60))
         ctx.endPDFPage()
         ctx.closePDF()
@@ -405,18 +405,50 @@ enum PrivacyReviewAudit {
               (try? plan.selection([], approved: true)) == nil,
               (try? plan.selection([item.id], approved: false)) == nil,
               (try? plan.selection(["p1-r3"], approved: true)) == nil else { throw PrivacyFailure.approval }
-        let image = try PrivacyRaster.image(source, digest: hash, password: "", page: 1)
-        guard image.width == 640, image.height == 960, image.bitsPerPixel == 32,
-              let pixels = image.dataProvider?.data, let base = CFDataGetBytePtr(pixels),
-              CFDataGetLength(pixels) >= image.height * image.bytesPerRow else { throw PrivacyFailure.render }
-        // Black fixture lies in the upper portion, as expressed in top-left overlay space.
-        let inside = image.bytesPerRow * 360 + 320 * 4, outside = image.bytesPerRow * 660 + 320 * 4
-        guard (0..<4).filter({ base[inside + $0] < 20 }).count >= 3,
-              (0..<4).filter({ base[outside + $0] > 230 }).count >= 3,
-              (try? PrivacyRaster.image(source, digest: hash, password: "", page: 2)) == nil,
-              (try? PrivacyRaster.image(source, digest: LibraryFiles.hash(Data()), password: "", page: 1)) == nil,
-              try Data(contentsOf: source) == pdf, try files.contentsOfDirectory(atPath: directory.path).count == 1 else {
-            throw PrivacyFailure.render
+        func require(_ flag: Bool, _ detail: String) throws {
+            guard flag else { throw NSError(domain:"PDF.PreviewAudit",code:1,userInfo:[NSLocalizedDescriptionKey:detail]) }
         }
+        let image = try PrivacyRaster.image(source, digest: hash, password: "", page: 1)
+        try require(image.width == 640 && image.height == 960 && image.bitsPerPixel == 32,
+                    "Prévia inesperada de \(image.width) × \(image.height), \(image.bitsPerPixel) bits.")
+        // Use CGImage's top-left crop coordinates, the same as the displayed
+        // bitmap. Materialize an explicit RGBA8 surface before sampling. An
+        // optimized provider can have a cropped, padded or deferred backing.
+        func sample(_ point: CGPoint) throws -> [UInt8] {
+            let rect = CGRect(x:point.x-2,y:point.y-2,width:4,height:4)
+            guard let sample = image.cropping(to:rect), let space = CGColorSpace(name:CGColorSpace.sRGB) else {
+                throw PrivacyFailure.render
+            }
+            var rgba = [UInt8](repeating:0,count:4*4*4)
+            try rgba.withUnsafeMutableBytes { (buffer:UnsafeMutableRawBufferPointer) in
+                guard let surface = CGContext(data:buffer.baseAddress,width:4,height:4,bitsPerComponent:8,
+                                              bytesPerRow:16,space:space,bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else { throw PrivacyFailure.render }
+                surface.setBlendMode(.copy)
+                surface.draw(sample,in:CGRect(x:0,y:0,width:4,height:4))
+                surface.flush()
+            }
+            return rgba
+        }
+        let frame = item.frame(in: CGSize(width:image.width,height:image.height))
+        try require(frame == CGRect(x:160,y:240,width:320,height:240), "A marca não corresponde à área proposta.")
+        for point in [CGPoint(x:frame.midX,y:frame.midY),CGPoint(x:frame.minX+6,y:frame.minY+6),
+                      CGPoint(x:frame.maxX-6,y:frame.maxY-6)] {
+            let colors = try sample(point)
+            try require(colors.enumerated().allSatisfy { $0.offset % 4 == 3 ? $0.element == 255 : $0.element < 20 },
+                        "A marca não cobre o desenho em \(point). Amostra de teste \(Array(colors.prefix(4))).")
+        }
+        for point in [CGPoint(x:320,y:660),CGPoint(x:frame.minX-6,y:frame.minY+6),CGPoint(x:frame.midX,y:frame.minY-6),
+                      CGPoint(x:frame.maxX+6,y:frame.maxY-6),CGPoint(x:frame.midX,y:frame.maxY+6)] {
+            let colors = try sample(point)
+            try require(colors.allSatisfy { $0 > 230 },
+                        "O desenho ultrapassa a marca em \(point). Amostra de teste \(Array(colors.prefix(4))).")
+        }
+        try require((try? PrivacyRaster.image(source,digest:hash,password:"",page:2)) == nil, "Foi aceita uma página inexistente.")
+        try require((try? PrivacyRaster.image(source,digest:LibraryFiles.hash(Data()),password:"",page:1)) == nil,
+                    "Foi aceita uma identidade de origem incorreta.")
+        let intact = try Data(contentsOf:source) == pdf
+        try require(intact, "O original da prévia mudou.")
+        let listing = try files.contentsOfDirectory(atPath:directory.path)
+        try require(listing == [source.lastPathComponent], "A prévia deixou arquivos adicionais na pasta de teste.")
     }
 }

@@ -73,6 +73,19 @@ class OfficeFidelityTests(unittest.TestCase):
         self.assertEqual([s.text for s in slide.shapes if s.has_text_frame],
                          ['Narrative before table','Narrative after table'])
 
+    def test_word_and_slide_body_use_compatible_faces_without_editing_spelling(self):
+        from document_layout import office_text_face
+        self.assertEqual(office_text_face('KTRPLX+Helvetica-Oblique'),'Arial')
+        self.assertEqual(office_text_face('KTRPLX+NotHelvetica'),'NotHelvetica')
+        self.assertEqual(office_text_face('CustomSans'),'CustomSans')
+        word=self.root/'body.docx';run('word',[self.source],word)
+        slides=self.root/'body.pptx';run('powerpoint',[self.source],slides)
+        paras=[p for p in Document(word).paragraphs if p.text]
+        boxes=[shape.text_frame.paragraphs[0] for shape in Presentation(slides).slides[0].shapes if shape.has_text_frame]
+        for group in (paras,boxes):
+            self.assertEqual([p.text for p in group],['Narrative before table','Narrative after table'])
+            self.assertEqual([p.runs[0].font.name for p in group],['Arial','Arial'])
+
     def test_word_and_excel_styles_keep_header_contrast_and_literal_strings(self):
         source=styled_table(self.root/'literal.pdf',product='=2+3')
         word=self.root/'styled.docx';run('word',[source],word)

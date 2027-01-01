@@ -183,6 +183,18 @@ def office_face(face):
     return face
 
 
+def office_text_face(face):
+    """Map PDF Base-14 prose runs to editable Office font families.
+
+    On macOS, LibreOffice can split the word "after" into "afte r" when
+    exporting system Helvetica in both Writer paragraphs and Impress text
+    frames. Arial provides a compatible Office family for these runs. Table
+    objects retain their own measured cell styles.
+    """
+    family=office_face(face)
+    return 'Arial' if family=='Helvetica' else family
+
+
 def powerpoint_table(slide, block, x, y, width, height, scale):
     """Create native PowerPoint cells, preserving verified merges and sizing."""
     from pptx.dml.color import RGBColor

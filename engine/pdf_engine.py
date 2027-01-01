@@ -1365,7 +1365,7 @@ def _word(doc,pages,output,options=None):
     from docx.image.exceptions import UnrecognizedImageError, InvalidImageStreamError, UnexpectedEndOfFileError
     from docx.shared import Pt, Inches, RGBColor
     from docx.enum.section import WD_SECTION_START
-    from document_layout import recurring_marginal_lines, marginal_line_key, word_paragraphs, office_face
+    from document_layout import recurring_marginal_lines, marginal_line_key, word_paragraphs, office_face, office_text_face
     from PIL import Image
     from scan_analysis import analyze, elements, source_mode
     options=options or {}
@@ -1384,7 +1384,7 @@ def _word(doc,pages,output,options=None):
                 elif not prior[-1:].isspace() and not following[:1].isspace(): paragraph.add_run(' ')
             for span in line['spans']:
                 run=paragraph.add_run(span['text']);run.font.size=Pt(span['size'])
-                run.font.name=re.sub(r'^[A-Z]{6}\+','',span.get('font','Arial'))
+                run.font.name=office_text_face(span.get('font','Arial'))
                 run.bold=bool(span['flags']&16);run.italic=bool(span['flags']&2);run.font.superscript=bool(span['flags']&1)
                 ink=span.get('color',0);run.font.color.rgb=RGBColor((ink>>16)&255,(ink>>8)&255,ink&255)
     for count,i in enumerate(pages):
@@ -1486,7 +1486,7 @@ def _word(doc,pages,output,options=None):
 
 
 def _powerpoint(doc,pages,output,options):
-    from document_layout import powerpoint_table, office_face
+    from document_layout import powerpoint_table, office_text_face
     from pptx import Presentation
     from pptx.enum.text import MSO_AUTO_SIZE
     from pptx.util import Inches, Pt
@@ -1536,7 +1536,7 @@ def _powerpoint(doc,pages,output,options):
                     paragraph = frame.paragraphs[0] if n==0 else frame.add_paragraph()
                     for span in line['spans']:
                         run = paragraph.add_run(); run.text=span['text']; run.font.size=Pt(max(1,min(400,span['size']*scale/12700)))
-                        run.font.name=office_face(span.get('font','Arial'))
+                        run.font.name=office_text_face(span.get('font','Arial'))
                         run.font.bold=bool(span['flags']&16); run.font.italic=bool(span['flags']&2)
                         ink=span.get('color',0); run.font.color.rgb=RGBColor((ink>>16)&255,(ink>>8)&255,ink&255)
     result.save(output)

@@ -288,6 +288,9 @@ struct LocalIntelligenceView: View {
         showingTranslation && guardResultNumbers && !changedValuePages.isEmpty
     }
     @State private var changedValuePages = Set<Int>()
+    @State private var differences: [TranslationDifference] = []
+    @State private var review: LayoutReview?
+    @State private var resultID = UUID()
     @State private var progress = 0.0
     @State private var operation: Task<Void, Never>?
     @State private var translation = false
@@ -331,15 +334,7 @@ struct LocalIntelligenceView: View {
             if working {
                 HStack { ProgressView(value: progress); Button("Cancelar") { operation?.cancel() } }
             }
-            if showingTranslation && !changedValuePages.isEmpty {
-                let labels = changedValuePages.sorted().prefix(12).map { String($0) }.joined(separator: ", ")
-                Label("Confira os números, datas e percentuais nas páginas " + labels +
-                      (changedValuePages.count > 12 ? "…" : ".") + " A mudança pode ser apenas de formatação.", systemImage: "exclamationmark.triangle")
-                    .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
-                if pendingNumericCheck && !working {
-                    Button("Conferi os valores e quero permitir a exportação do texto em PDF") { guardResultNumbers = false }
-                }
-            }
+            if showingTranslation && !changedValuePages.isEmpty { reviewControls }
             if !status.isEmpty { Text(status).font(.caption).textSelection(.enabled) }
             if !retrievalMethod.isEmpty { Text(retrievalMethod).font(.caption).foregroundStyle(.secondary) }
             if mode == "chat" { chatResults }
@@ -347,6 +342,7 @@ struct LocalIntelligenceView: View {
             else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        if showingTranslation && !differences.isEmpty { reviewDifferences }
                         if !result.isEmpty { Text(translation ? "Tradução" : "Resumo").font(.headline) }
                         Text(result.isEmpty ? "Abra um PDF no leitor e escolha uma ação." : result).textSelection(.enabled)
                         references(resultReferences, sourceKey: resultSourceKey)
@@ -364,8 +360,103 @@ struct LocalIntelligenceView: View {
             }
             if let saved { Button("Mostrar arquivo exportado") { NSWorkspace.shared.activateFileViewerSelecting([saved]) } }
         }.padding(28).onAppear { memory.prepare(key: documentKey) }
-            .onChange(of: documentKey) { _, key in operation?.cancel(); memory.prepare(key: key); result = ""; status = ""; foundSources = []; resultReferences = []; retrievalMethod = ""; changedValuePages = []; saved = nil }
-            .onDisappear { operation?.cancel() }
+            .onChange(of: documentKey) { _, key in operation?.cancel(); memory.prepare(key: key); result = ""; status = ""; foundSources = []; resultReferences = []; retrievalMethod = ""; clearReview(); saved = nil }
+            .onDisappear { operation?.cancel(); discardLayout() }
+    }
+
+    private var reviewControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let labels = changedValuePages.sorted().prefix(12).map { String($0) }.joined(separator: ", ")
+            Label("Confira os valores nas páginas " + labels +
+                  (changedValuePages.count > 12 ? "…" : ".") + " A mudança pode ser apenas de formatação.", systemImage: "exclamationmark.triangle")
+                .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+            if pendingNumericCheck && !working {
+                if let review {
+                    HStack {
+                        Button("Conferi e quero gerar o PDF com o layout") { applyReviewedLayout(review) }
+                            .disabled(model.busy).accessibilityIdentifier("pdf.translation.review.apply")
+                        Button("Descartar layout") {
+                            discardLayout()
+                            status = "Layout descartado. A tradução em texto continua disponível para revisão."
+                        }
+                    }
+                } else {
+                    Button("Conferi e quero liberar a exportação em PDF") {
+                        guardResultNumbers = false
+                        status = "Revisão confirmada. Use Exportar para salvar o texto."
+                    }
+                }
+            }
+        }
+    }
+
+    private var reviewDifferences: some View {
+        DisclosureGroup("Comparar originais e traduções com divergências (\(differences.count))") {
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(differences) { difference in
+                    Text("Página \(difference.page) · Original").font(.headline)
+                    Text(difference.original)
+                    Text("Tradução").font(.headline)
+                    Text(difference.translated)
+                    Divider()
+                }
+            }.textSelection(.enabled)
+        }
+    }
+
+    private func recordDifferences(_ original: String, _ translated: String, page: Int) {
+        if InstalledTranslation.valuesDiffer(source: original, target: translated) {
+            changedValuePages.insert(page)
+            differences.append(TranslationDifference(page: page, original: original, translated: translated))
+        }
+    }
+
+    private func discardLayout() {
+        review?.discard()
+        review = nil
+    }
+
+    private func clearReview() {
+        discardLayout()
+        resultID = UUID()
+        changedValuePages = []
+        differences = []
+    }
+
+    private func applyReviewedLayout(_ pending: LayoutReview) {
+        guard ApplicationWork.isAcceptingWork, !working, !model.busy, pendingNumericCheck,
+              pending === review else { return }
+        guard documentKey == resultSourceKey, !model.hasUnsavedChanges, let document = model.document,
+              !document.isLocked, !document.isEncrypted else {
+            discardLayout()
+            status = "O documento mudou. Traduza novamente antes de gerar o layout."
+            return
+        }
+        var destination = pending.destination
+        if FileManager.default.fileExists(atPath: destination.path) {
+            guard let alternate = NativeOutput.destination(model: model, toolName: "Tradução", originalURL: model.savedDocumentURL ?? model.url) else { return }
+            destination = alternate
+        }
+        guard pending === review, !model.busy, !model.hasUnsavedChanges, !working,
+              let snapshot = pending.take(for: documentKey) else { return }
+        review = nil
+        guardResultNumbers = false
+        submitLayout(snapshot, edits: pending.edits, destination: destination)
+    }
+
+    private func submitLayout(_ snapshot: TranslationSourceSnapshot, edits: [[String: Any]], destination: URL) {
+        let submittedID = resultID
+        status = "O motor vai aplicar os blocos traduzidos e verificar o encaixe. Acompanhe a barra de estado."
+        model.execute(operation: "translate-layout", inputs: [snapshot.url], output: destination,
+                      options: ["edits": edits], title: "Gerando PDF traduzido",
+                      completion: { outcome in
+                          snapshot.remove()
+                          guard submittedID == resultID, resultSourceKey == documentKey, !working else { return }
+                          switch outcome {
+                          case .success(let url): saved = url; status = "PDF traduzido gerado. Confira o layout final."
+                          case .failure(let error): status = "O PDF traduzido não foi gerado. " + error.localizedDescription
+                          }
+                      })
     }
 
     private var documentControls: some View {
@@ -374,7 +465,7 @@ struct LocalIntelligenceView: View {
                 Button("Resumir documento") { generate(translation: false) }.disabled(working || model.document == nil)
             } else {
                 translationControls
-                if preserveLayout { Text("Fontes podem ser substituídas. O tamanho é reduzido até 8 pontos para caber; o arquivo não é criado se um bloco não couber. Revise o layout final.").font(.caption).foregroundStyle(.secondary) }
+                if preserveLayout { Text("As fontes podem mudar. O PDF reduz o texto até 8 pontos e mantém o tamanho de fontes menores. Se um bloco não couber, o arquivo não será criado.").font(.caption).foregroundStyle(.secondary) }
             }
         }
     }
@@ -750,7 +841,7 @@ struct LocalIntelligenceView: View {
         guard let destination = NativeOutput.destination(model: model, toolName: "Tradução", originalURL: source) else { return }
         let targetLanguage = String(language.prefix(80))
         let key = documentKey
-        changedValuePages = []
+        clearReview()
         guardResultNumbers = protectValues
         retrievalMethod = useInstalled ? "Tradução local com os idiomas do macOS" : "Tradução com Apple Intelligence"
         working = true; translation = true; progress = 0; result = ""; status = "Lendo blocos do documento…"; saved = nil; resultReferences = []; resultSourceKey = key
@@ -789,9 +880,7 @@ struct LocalIntelligenceView: View {
                     try Task.checkCancellation()
                     guard documentKey == key else { throw CancellationError() }
                     let text = translated.joined(separator: "\n")
-                    if InstalledTranslation.valuesDiffer(source: block.text, target: text) {
-                        changedValuePages.insert(block.page)
-                    }
+                    recordDifferences(block.text, text, page: block.page)
                     edits.append(["id": block.id, "source_sha256": block.source_sha256, "page": block.page, "rect": block.rect, "text": text,
                                   "font_size": block.font_size, "color": block.color, "source_text": block.text])
                     completed.append("### Página \(block.page) · bloco \(index + 1)\n\n" + text)
@@ -801,18 +890,15 @@ struct LocalIntelligenceView: View {
                 }
                 try Task.checkCancellation()
                 guard documentKey == key else { throw CancellationError() }
-                guard !model.busy else { status = "Outro processamento está em curso. As traduções de texto foram preservadas para exportação; execute novamente quando terminar."; return }
                 if guardResultNumbers && !changedValuePages.isEmpty {
-                    status = "PDF não criado. Confira as páginas sinalizadas na tradução em texto e compare com a fonte."
+                    review = LayoutReview(key: key, snapshot: snapshot, edits: edits, destination: destination)
+                    handedToEngine = true
+                    status = "Confira os trechos abaixo antes de gerar " + destination.lastPathComponent + ". Sair da ferramenta ou iniciar outra tradução descarta o layout pendente."
                     return
                 }
-                // Completion owns the private input until the engine finishes or
-                // refuses the job; cancellation of generation removes it above.
+                guard !model.busy else { status = "Outro processamento está em curso. O texto foi preservado para exportação."; return }
                 handedToEngine = true
-                model.execute(operation: "translate-layout", inputs: [snapshot.url], output: destination,
-                              options: ["edits": edits, "min_font_size": 8], title: "Gerando PDF traduzido",
-                              completion: { _ in snapshot.remove() })
-                status = "Tradução concluída. O motor está aplicando os blocos e verificando o encaixe; acompanhe o resultado na barra de estado."
+                submitLayout(snapshot, edits: edits, destination: destination)
             } catch is CancellationError { status = "Tradução cancelada. Nenhum PDF foi publicado; os blocos concluídos continuam disponíveis para exportação." }
             catch { status = "Tradução interrompida: \(error.localizedDescription). Os blocos concluídos foram preservados." }
         }
@@ -832,7 +918,7 @@ struct LocalIntelligenceView: View {
         let needsSnapshot = model.hasUnsavedChanges || document.isEncrypted || sourceURL == nil
         let targetLanguage = String(language.prefix(80))
         let key = documentKey
-        changedValuePages = []
+        clearReview()
         guardResultNumbers = protectValues
         retrievalMethod = translation ? (useInstalled ? "Tradução local com os idiomas do macOS" : "Tradução com Apple Intelligence") : ""
         self.translation = translation
@@ -885,7 +971,7 @@ struct LocalIntelligenceView: View {
                     guard documentKey == key else { throw CancellationError() }
                     if translation {
                         let translated = try IntelligenceText.validatedResponse(responseBody)
-                        if InstalledTranslation.valuesDiffer(source: body, target: translated) { changedValuePages.insert(page) }
+                        recordDifferences(body, translated, page: page)
                         responses.append(translated)
                         resultReferences.append(SourceReference(excerpt: excerpt.id, page: page, quote: String(body.prefix(240))))
                     } else {
@@ -932,6 +1018,37 @@ struct LocalIntelligenceView: View {
     }
 }
 #endif
+
+private struct TranslationDifference: Identifiable {
+    let id = UUID()
+    let page: Int
+    let original: String
+    let translated: String
+}
+
+/// The private snapshot belongs to the review until a single matching
+/// approval transfers ownership to the engine. No second model call.
+@MainActor private final class LayoutReview {
+    private let key: String
+    private var snapshot: TranslationSourceSnapshot?
+    let edits: [[String: Any]]
+    let destination: URL
+    init(key: String, snapshot: TranslationSourceSnapshot, edits: [[String: Any]], destination: URL) {
+        self.key = key
+        self.snapshot = snapshot
+        self.edits = edits
+        self.destination = destination
+    }
+    func take(for revision: String) -> TranslationSourceSnapshot? {
+        guard revision == key else { return nil }
+        defer { snapshot = nil }
+        return snapshot
+    }
+    func discard() {
+        snapshot?.remove()
+        snapshot = nil
+    }
+}
 
 /// A translation must read the displayed revision, never reopen a mutable source URL.
 /// Protected PDFs are refused before serialization: no decrypted temporary is created.
@@ -1009,6 +1126,18 @@ final class TranslationSourceSnapshot {
             try require((attributes[.posixPermissions] as? NSNumber)?.intValue == permission,
                         "A cópia da tradução não ficou restrita ao usuário.")
         }
+        let review = LayoutReview(key: "revision", snapshot: snapshot, edits: [["text": "Revisado 42"]], destination: source)
+        try require(review.take(for: "different") == nil, "A revisão aceitou um documento diferente.")
+        let accepted = review.take(for: "revision")
+        try require(accepted === snapshot && review.take(for: "revision") == nil &&
+                    (review.edits.first?["text"] as? String) == "Revisado 42", "A aprovação não preservou a tradução original.")
+        review.discard()
+        try require(FileManager.default.fileExists(atPath: snapshot.url.path), "A revisão removeu a fonte em uso pelo motor.")
+        let cancelled = try Self(verifiedData: verified)
+        let rejected = LayoutReview(key: "cancel", snapshot: cancelled, edits: [], destination: source)
+        rejected.discard()
+        try require(!FileManager.default.fileExists(atPath: cancelled.directory.path) && rejected.take(for: "cancel") == nil,
+                    "A revisão descartada manteve o PDF privado.")
         snapshot.remove()
         try require(!FileManager.default.fileExists(atPath: snapshot.directory.path), "A captura não removeu a cópia privada.")
     }

@@ -7,6 +7,101 @@ import Darwin
 /// folder exercise persistence and conflicts. No user's Application Support,
 /// files, cloud provider or generated-model answer participates in these tests.
 enum LibraryAuditChecks {
+    @MainActor private static func verifyPointerRecovery(root: URL, source: URL) async throws -> Int {
+        var count = 0
+        func require(_ condition: Bool, _ message: String) throws {
+            count += 1
+            guard condition else { throw NSError(domain: "PDF.LibraryPointers", code: count, userInfo: [NSLocalizedDescriptionKey: message]) }
+        }
+        func rejects(_ action: () async throws -> Void) async throws -> Bool {
+            do { try await action(); return false }
+            catch LibraryFailure.missingPointer { return true }
+            catch LibraryFailure.unsafePath { return true }
+        }
+        let files = FileManager.default
+        let directory = root.appendingPathComponent("Pointer recovery")
+        let store = DocumentLibraryStore(directory: directory)
+        let current = directory.appendingPathComponent("current.json")
+        let rules = directory.appendingPathComponent("smart-folders.json")
+        let folder = root.appendingPathComponent("Pointer exchange")
+        try LibraryFiles.directory(folder, create: true)
+        let empty = try await store.list()
+        try files.removeItem(at: current)
+        let bootstrapped = try await DocumentLibraryStore(directory: directory).list()
+        try require(bootstrapped == empty, "O catálogo inicial interrompido perdeu sua identidade.")
+
+        let imported = try await store.importFiles([source])
+        guard let document = imported.catalog.documents.first else { throw LibraryFailure.missing }
+        // A partial restore may include only one populated catalog and no
+        // object directory yet. It must not look like a fresh installation.
+        let partial = root.appendingPathComponent("Incomplete local restore")
+        let catalogs = partial.appendingPathComponent("catalogs")
+        try LibraryFiles.directory(catalogs, create: true)
+        let data = try LibraryFiles.encode(imported.catalog)
+        let preserved = catalogs.appendingPathComponent(LibraryFiles.hash(data) + ".json")
+        try LibraryFiles.publish(data, to: preserved)
+        let refusedPartial = try await rejects { _ = try await DocumentLibraryStore(directory: partial).list() }
+        try require(refusedPartial && !files.fileExists(atPath: partial.appendingPathComponent("current.json").path),
+                    "A restauração parcial foi confundida com uma instalação nova.")
+        try require(try LibraryFiles.read(preserved, maximum: LibraryFiles.maximumManifest) == data,
+                    "A inspeção alterou o catálogo restaurado.")
+        let saved = try LibraryFiles.read(current, maximum: 1_024)
+        let backup = root.appendingPathComponent("pointer-backup.json")
+        try LibraryFiles.publish(saved, to: backup)
+        try files.removeItem(at: current)
+        let fresh = DocumentLibraryStore(directory: directory)
+        let refusedList = try await rejects { _ = try await fresh.list() }
+        let refusedAudit = try await rejects { _ = try await fresh.verifyHistory() }
+        let refusedPreview = try await rejects { _ = try await fresh.previewSync(with: folder) }
+        let refusedSync = try await rejects { _ = try await fresh.synchronize(with: folder) }
+        let refusedImport = try await rejects { _ = try await fresh.importFiles([source]) }
+        try require(refusedList && refusedAudit && refusedPreview && refusedSync && refusedImport,
+                    "O índice ausente ocultou um histórico preenchido.")
+        try require(!files.fileExists(atPath: current.path), "A biblioteca recriou um índice vazio após perder a referência ativa.")
+        try require(try files.contentsOfDirectory(atPath: folder.path).isEmpty, "Uma biblioteca sem índice publicou dados no outro Mac.")
+        for target in [backup, root.appendingPathComponent("missing-target.json")] {
+            try files.createSymbolicLink(at: current, withDestinationURL: target)
+            let refused = try await rejects { _ = try await fresh.list() }
+            try require(refused, "O catálogo aceitou um índice simbólico.")
+            try files.removeItem(at: current)
+        }
+        try LibraryFiles.publish(saved, to: current)
+        let restored = try await fresh.verifiedBytes(document: document.id)
+        try require(restored.data == (try Data(contentsOf: source)), "A restauração do índice não recuperou o PDF original.")
+
+        // A substituted destination between staging and rename must be left
+        // untouched, even when the link points to a perfectly valid pointer.
+        let refusedSwap = try await rejects {
+            try await LibraryWriteAudit.$observer.withValue({ phase, target in
+                guard phase == "pointer-staged", target.lastPathComponent == "current.json" else { return }
+                try FileManager.default.removeItem(at: target)
+                try FileManager.default.createSymbolicLink(at: target, withDestinationURL: backup)
+            }) {
+                _ = try await fresh.updateLabels(document: document.id, title: "Revisão interrompida", collection: "", tags: [])
+            }
+        }
+        var info = stat()
+        try require(refusedSwap && lstat(current.path, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK,
+                    "A publicação substituiu um link criado durante a gravação do índice.")
+        try require(try LibraryFiles.read(backup, maximum: 1_024) == saved, "A alteração do índice atingiu o destino do link.")
+        try files.removeItem(at: current)
+        try LibraryFiles.publish(saved, to: current)
+        let afterSwap = try await fresh.list()
+        try require(afterSwap == imported.catalog, "A alteração interrompida entrou no histórico ativo.")
+
+        let folders = try await fresh.saveSmartFolder(name: "Regras preservadas", filter: LibrarySmartFilter())
+        let rulesCopy = try LibraryFiles.read(rules, maximum: 1_024)
+        try files.removeItem(at: rules)
+        let missingRules = try await rejects { _ = try await fresh.smartFolders() }
+        let overwriteRules = try await rejects { _ = try await fresh.saveSmartFolder(name: "Outra", filter: LibrarySmartFilter()) }
+        try require(missingRules && overwriteRules && !files.fileExists(atPath: rules.path),
+                    "Regras existentes perderam sua referência sem aviso.")
+        try LibraryFiles.publish(rulesCopy, to: rules)
+        let reloaded = try await fresh.smartFolders()
+        try require(reloaded == folders, "A restauração do índice não recuperou as regras originais.")
+        return count
+    }
+
     @MainActor static func run() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("PDF-Library-Audit-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -35,6 +130,8 @@ enum LibraryAuditChecks {
         let changedA = try make("Revisão A.pdf", text: "A revisão A define pagamento em quarenta dias.")
         let changedB = try make("Revisão B.pdf", text: "A revisão B define pagamento em sessenta dias.")
         let original = try Data(contentsOf: source)
+        let pointerChecks = try await verifyPointerRecovery(root: root, source: source)
+        count += pointerChecks
         let directoryA = root.appendingPathComponent("Mac-A"), directoryB = root.appendingPathComponent("Mac-B")
         let storeA = DocumentLibraryStore(directory: directoryA), storeB = DocumentLibraryStore(directory: directoryB)
         let imported = try await storeA.importFiles([source], collection: "Contratos", tags: ["AÇÃO", "2026"])
@@ -290,6 +387,15 @@ enum LibraryAuditChecks {
                     "A prévia não avisou sobre versões divergentes.")
         let divergent = try await storeB.synchronize(with: exchange, reviewing: conflictCheck)
         try require(divergent.conflicts == 1 && divergent.catalog.documents[0].heads.count == 2, "Versões independentes foram sobrescritas silenciosamente.")
+        var freshConflict = divergent.catalog.documents[0]
+        let tips = freshConflict.heads
+        guard let ancestor = freshConflict.revisions.first(where: { revision in !tips.contains(where: { $0.id == revision.id }) }) else { throw LibraryFailure.corrupt }
+        freshConflict.preferred = ancestor.id
+        try freshConflict.selectVisibleTip()
+        try require(freshConflict.current.id == tips[0].id && freshConflict.heads == tips, "Uma divergência exibiu um ancestral como versão atual.")
+        freshConflict.preferred = tips[1].id
+        try freshConflict.selectVisibleTip()
+        try require(freshConflict.current.id == tips[1].id && freshConflict.heads == tips, "A seleção substituiu a referência local de um conflito.")
         let resolvedA = try await storeA.synchronize(with: exchange)
         try require(resolvedA.conflicts == 1 && resolvedA.catalog.documents[0].heads.count == 2, "O conflito não chegou ao primeiro Mac.")
         let alternativeSettings = try await storeA.configurationSnapshots()

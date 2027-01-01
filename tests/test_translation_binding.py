@@ -52,6 +52,30 @@ class TranslationBindingTests(unittest.TestCase):
             self.assertEqual(document[0].get_pixmap(clip=fitz.Rect(200,250,300,350)).samples,
                              fitz.open(stream=self.original, filetype='pdf')[0].get_pixmap(clip=fitz.Rect(200,250,300,350)).samples)
 
+    def test_small_footnotes_keep_size_and_amount_without_clipping(self):
+        for size in (4, 5, 6, 7.5, 8, 8.5, 9):
+            with self.subTest(size=size):
+                source = self.root / f'notes-{size}.pdf'
+                target = self.root / f'traducao-{size}.pdf'
+                with fitz.open() as pdf:
+                    page = pdf.new_page()
+                    page.insert_text((60, 730), 'Original footnote 150', fontsize=size)
+                    pdf.save(source)
+                block = self.blocks(source)[0]
+                edit = {**block, 'source_text': block['text'], 'text': 'Ação 150'}
+                run('translate-layout', [source], target, {'edits': [edit]})
+                with fitz.open(target) as result:
+                    page = result[0]
+                    self.assertEqual(page.get_text().strip(), 'Ação 150')
+                    span = page.get_text('dict')['blocks'][0]['lines'][0]['spans'][0]
+                    self.assertAlmostEqual(span['size'], size, delta=0.05)
+                    bounds = fitz.Rect(block['rect']) + (-1, -1, 1, 1)
+                    self.assertTrue(bounds.contains(fitz.Rect(span['bbox'])))
+                refused = self.root / f'overflow-{size}.pdf'
+                with self.assertRaises(ValueError):
+                    run('translate-layout', [source], refused, {'edits': [{**edit, 'text': 'Ação 150 ' * 60}]})
+                self.assertFalse(refused.exists())
+
     def test_changed_graphic_with_identical_text_and_boxes_is_refused(self):
         edit = self.edit()
         changed = self.root / 'graphic-changed.pdf'

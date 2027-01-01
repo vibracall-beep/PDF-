@@ -51,14 +51,35 @@ import Translation
         return try IntelligenceText.validatedResponse(response.targetText)
     }
 
-    // A change to a number, sign or percentage deserves review. Compare
-    // tokens, including separators, so financial or legal text isn't silently
-    // changed by either route. Localized number formats may also be flagged.
+    // Keep the sign on either side of the currency, accounting parentheses,
+    // percentages and the separators in dates and amounts. Restrict affixes
+    // to the vicinity of a number so punctuation in prose is not a value.
+    private static let valuePattern: NSRegularExpression? = {
+        let codes = Locale.Currency.isoCurrencies.map {
+            NSRegularExpression.escapedPattern(for: $0.identifier)
+        }.joined(separator: "|")
+        let currency = #"(?=[A-Z])(?<!\p{L})(?:[A-Z]{1,3}\p{Sc}|(?:\#(codes))(?!\p{L}))"#
+        let marker = #"(?:[\p{Sc}+\-−±‒–﹣－＋()（）%％٪‰‱]|\#(currency))"#
+        let gap = #"[\s\u200E\u200F\u061C]*+"#
+        let number = #"[.,٫]?\p{Nd}++(?:[.,:/٫٬'’⁄]\p{Nd}++)*+"#
+        let pattern = #"(?:\#(marker)\#(gap)){0,4}\#(number)(?:\#(gap)\#(marker)){0,4}"#
+        return try? NSRegularExpression(pattern: pattern)
+    }()
+
     static func valuesDiffer(source: String, target: String) -> Bool {
+        if source == target { return false }
+        // A layout block can span many model requests. Avoid allocating
+        // millions of match objects on the main actor for unusual inputs.
+        guard source.utf8.count <= 131_072, target.utf8.count <= 131_072 else { return true }
+        guard let valuePattern else { return true }
         func numbers(_ text: String) -> [String] {
-            let tokens = text.matches(of: #/[+\-−]?\p{Nd}+(?:[.,:\/]\p{Nd}+)*(?:[ \u{00A0}]?%)?/#)
-            return tokens.map { String($0.output).filter { !$0.isWhitespace } }.sorted()
+            let original = text as NSString
+            return valuePattern.matches(in: text, range: NSRange(location: 0, length: original.length)).map {
+                original.substring(with: $0.range).filter { !$0.isWhitespace }
+            }
         }
+        // Ordering matters. Swapped amounts and legitimate changes of word
+        // order both warrant manual review before exporting a financial PDF.
         return numbers(source) != numbers(target)
     }
 
@@ -96,13 +117,40 @@ import Translation
 
     static func audit() throws {
         _ = try pair("pt-BR","en-US")
-        guard (try? pair("pt-BR","pt-BR")) == nil, (try? pair("pt-BR","arbitrary")) == nil,
-              !valuesDiffer(source: "Taxa 4% em 2026.", target: "In 2026, rate 4 %"),
-              valuesDiffer(source: "1.000,30", target: "1.000,03"),
-              valuesDiffer(source: "1 e 1", target: "1"),
-              valuesDiffer(source: "−32", target: "32"),
-              valuesDiffer(source: "2,5%", target: "25%") else {
-            throw failure("A conferência de valores ou idiomas de tradução falhou.")
+        guard (try? pair("pt-BR","pt-BR")) == nil, (try? pair("pt-BR","arbitrary")) == nil else {
+            throw failure("A conferência dos idiomas de tradução falhou.")
+        }
+        let checks: [(String, String, Bool)] = [
+            ("Taxa 4% em 2026.", "Rate 4 % in 2026.", false),
+            ("Valor − R$ 1.000,30", "Amount −R$\u{00A0}1.000,30", false),
+            ("Total ( USD 72 )", "Sum (USD 72)", false),
+            ("🏦 Taxa 4\u{202F}%", "Rate 4%", false),
+            ("Sem números (a)", "No numbers", false),
+            ("Taxa 4% em 2026.", "In 2026, rate 4 %", true),
+            ("A 100 B 200", "A 200 B 100", true),
+            ("1.000,30", "1.000,03", true),
+            ("1 e 1", "1", true),
+            ("1 234", "1234", true),
+            ("−32", "32", true),
+            ("− R$ 200", "R$ 200", true),
+            ("R$ - 200", "R$ 200", true),
+            ("USD +\u{00A0}200", "USD 200", true),
+            ("−\n€ 10", "€ 10", true),
+            ("R$ 200", "US$ 200", true),
+            ("200 BRL", "200 USD", true),
+            ("200 € −", "200 €", true),
+            ("(1.500,30)", "1.500,30", true),
+            ("( R$ 200 )", "R$ 200", true),
+            ("2,5%", "25%", true),
+            ("2,5 %", "2,5", true),
+            ("٣٫٥٪", "٣٫٥", true),
+            ("0,5‰", "0,5%", true),
+            ("31/12/2026", "12/31/2026", true)
+        ]
+        for (index, check) in checks.enumerated() {
+            guard valuesDiffer(source: check.0, target: check.1) == check.2 else {
+                throw failure("A conferência de valores da tradução falhou no caso \(index + 1).")
+            }
         }
     }
 }

@@ -1076,7 +1076,13 @@ def _translate_layout(doc,options,source_sha256):
         for edit,rect,text in items:
             size=number(edit.get('font_size',11),'Fonte',4,300)
             minimum=number(edit.get('min_font_size',options.get('min_font_size',min(8,size))),'Fonte mínima',4,size)
-            _html_text(page,rect,_checked_text(text),size,color(edit.get('color'),(0,0,0)),minimum=minimum)
+            # A default 1.5 line height can exceed the entire box of a single
+            # footnote. Reserve the renderer's padding, retaining the original
+            # font floor. The same shaping and clipping checks still apply.
+            spacing=1.5
+            if size<10 and '\n' not in text and rect.height<1.55*size:
+                spacing=max(1.1,min(1.3,(rect.height-1.05)/size))
+            _html_text(page,rect,_checked_text(text),size,color(edit.get('color'),(0,0,0)),minimum=minimum,line_spacing=spacing)
 
 
 def _detect_forms(doc,pages):

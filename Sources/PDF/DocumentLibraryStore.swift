@@ -3,7 +3,7 @@ import PDFKit
 import CryptoKit
 import Darwin
 
-/// Only the isolated crash-audit child installs an observer. Normal publication
+/// Only isolated library audits install an observer. Normal publication
 /// has no process-global switch and cannot be paused by an environment value.
 enum LibraryWriteAudit {
     @TaskLocal static var observer: (@Sendable (String, URL) throws -> Void)?
@@ -35,6 +35,14 @@ struct LibraryDocument: Codable, Sendable, Equatable, Identifiable {
     var preferred: UUID
     var revisions: [LibraryRevision]
     var current: LibraryRevision { revisions.first { $0.id == preferred }! }
+    // The first manifest read on a new Mac can point at a common ancestor.
+    // Keep a local tip when possible, otherwise show a stable tip without
+    // creating a merge or suppressing any outstanding conflicts.
+    mutating func selectVisibleTip() throws {
+        let tips = heads
+        guard let first = tips.first else { throw LibraryFailure.corrupt }
+        if !tips.contains(where: { $0.id == preferred }) { preferred = first.id }
+    }
     var heads: [LibraryRevision] {
         let ancestors = Set(revisions.flatMap(\.parents))
         return revisions.filter { !ancestors.contains($0.id) }.sorted { $0.id.uuidString < $1.id.uuidString }
@@ -99,6 +107,7 @@ struct LibrarySyncReport: Sendable {
 
 enum LibraryFailure: LocalizedError {
     case unsafePath, corrupt, destinationExists, tooLarge, searchTooLarge, syncTooLarge, missing, busy, invalidPDF, invalidMetadata, noTextPermission
+    case missingPointer
     var errorDescription: String? {
         switch self {
         case .unsafePath: return "A biblioteca recusou um link, caminho ou arquivo não regular. Os originais foram preservados."
@@ -108,6 +117,7 @@ enum LibraryFailure: LocalizedError {
         case .searchTooLarge: return "Reduza a consulta para até 100 documentos, 10.000 páginas e 16 MiB de texto extraído."
         case .syncTooLarge: return "A pasta atingiu o limite de 512 manifestos ou 64 MiB de metadados. Escolha uma nova pasta de sincronização para publicar o catálogo completo; a pasta anterior permanece intacta."
         case .missing: return "O documento ou a versão não está mais disponível no catálogo."
+        case .missingPointer: return "Há arquivos da biblioteca, mas falta o índice da versão ativa. O histórico foi preservado. Restaure o índice da mesma cópia de segurança antes de continuar."
         case .busy: return "Outra operação está usando a biblioteca. Aguarde a conclusão e tente novamente."
         case .invalidPDF: return "A importação exige um PDF legível, com ao menos uma página quando desbloqueado."
         case .invalidMetadata: return "Use um título de até 200 caracteres, coleção de até 80 e no máximo 32 etiquetas de até 40 caracteres."
@@ -289,7 +299,11 @@ actor DocumentLibraryStore {
     private var objects: URL { directory.appendingPathComponent("objects", isDirectory: true) }
     private var catalogs: URL { directory.appendingPathComponent("catalogs", isDirectory: true) }
     private var currentFile: URL { directory.appendingPathComponent("current.json") }
-    private struct Pointer: Codable { let version: Int; let hash: String }
+    private struct Pointer: Codable, Equatable { let version: Int; let hash: String }
+    // Only valid while holding the local store lock. A missing or changed
+    // pointer during a long import or exchange must not be replaced silently.
+    private var loadedCatalogPointer: Pointer?
+    private var loadedSmartPointer: Pointer?
 
     private func locked<T>(_ action: () throws -> T) throws -> T {
         try LibraryFiles.directory(directory, create: true)
@@ -307,21 +321,80 @@ actor DocumentLibraryStore {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw LibraryFailure.unsafePath }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw LibraryFailure.busy }
-        defer { flock(fd, LOCK_UN) }
+        defer {
+            loadedCatalogPointer = nil
+            loadedSmartPointer = nil
+            flock(fd, LOCK_UN)
+        }
         return try action()
     }
-    private func readCatalog() throws -> LibraryCatalog {
+
+    private func readPointer(_ url: URL) throws -> Pointer? {
         var info = stat()
-        if lstat(currentFile.path, &info) != 0 {
+        if lstat(url.path, &info) != 0 {
             guard errno == ENOENT else { throw LibraryFailure.unsafePath }
-            let empty = LibraryCatalog.empty(); try commit(empty); return empty
+            return nil
         }
-        let pointer = try JSONDecoder().decode(Pointer.self, from: LibraryFiles.read(currentFile, maximum: 1_024))
+        guard info.st_mode & S_IFMT == S_IFREG else { throw LibraryFailure.unsafePath }
+        let pointer = try JSONDecoder().decode(Pointer.self, from: LibraryFiles.read(url, maximum: 1_024))
         guard pointer.version == 1, LibraryFiles.validHash(pointer.hash) else { throw LibraryFailure.corrupt }
+        return pointer
+    }
+
+    private func writePointer(_ pointer: Pointer, at url: URL, replacing previous: Pointer?) throws {
+        let bytes = try LibraryFiles.encode(pointer)
+        guard let previous else {
+            // First publication uses an exclusive link. A racing destination,
+            // including a dangling symlink, can never be replaced here.
+            try LibraryFiles.publish(bytes, to: url)
+            return
+        }
+        let temporary = directory.appendingPathComponent(".pointer-" + UUID().uuidString)
+        defer { unlink(temporary.path) }
+        try LibraryFiles.publish(bytes, to: temporary)
+        try LibraryWriteAudit.checkpoint("pointer-staged", at: url)
+        try Task.checkCancellation()
+        guard try readPointer(url) == previous, try readPointer(temporary) == pointer else { throw LibraryFailure.corrupt }
+        guard rename(temporary.path, url.path) == 0 else { throw POSIXError(.EIO) }
+        try LibraryWriteAudit.checkpoint("pointer-replaced", at: url)
+        try LibraryFiles.synchronizeDirectory(directory)
+    }
+
+    private func publishedFiles(in folder: URL) throws -> [URL] {
+        guard try hasManagedDirectory(folder) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { !$0.lastPathComponent.hasPrefix(".") }
+    }
+
+    private func readCatalog() throws -> LibraryCatalog {
+        guard let pointer = try readPointer(currentFile) else {
+            // ENOENT alone is not evidence of a new Mac. Do not conceal an
+            // existing history by committing an empty catalog over its index.
+            guard try publishedFiles(in: objects).isEmpty,
+                  try publishedFiles(in: configurationFolder).isEmpty else { throw LibraryFailure.missingPointer }
+            let files = try publishedFiles(in: catalogs)
+            let empty: LibraryCatalog
+            if files.isEmpty {
+                empty = .empty()
+            } else {
+                // A crash at first launch can leave a single, hash-verified
+                // empty bootstrap catalog. Preserve that device identifier.
+                guard files.count == 1, let file = files.first else { throw LibraryFailure.missingPointer }
+                let bytes = try LibraryFiles.read(file, maximum: LibraryFiles.maximumManifest)
+                guard file.lastPathComponent == LibraryFiles.hash(bytes) + ".json" else { throw LibraryFailure.corrupt }
+                empty = try JSONDecoder().decode(LibraryCatalog.self, from: bytes)
+                try LibraryFiles.validate(empty)
+                guard empty.documents.isEmpty, try LibraryFiles.encode(empty) == bytes else { throw LibraryFailure.missingPointer }
+            }
+            try commit(empty)
+            return empty
+        }
         let data = try LibraryFiles.read(catalogs.appendingPathComponent(pointer.hash + ".json"), maximum: LibraryFiles.maximumManifest)
         guard LibraryFiles.hash(data) == pointer.hash else { throw LibraryFailure.corrupt }
         let catalog = try JSONDecoder().decode(LibraryCatalog.self, from: data)
-        try LibraryFiles.validate(catalog); return catalog
+        try LibraryFiles.validate(catalog)
+        loadedCatalogPointer = pointer
+        return catalog
     }
     private func commit(_ catalog: LibraryCatalog) throws {
         try LibraryFiles.validate(catalog)
@@ -331,14 +404,9 @@ actor DocumentLibraryStore {
             guard try LibraryFiles.read(target, maximum: LibraryFiles.maximumManifest) == data else { throw LibraryFailure.corrupt }
             try LibraryFiles.synchronizeDirectory(catalogs)
         } else { try LibraryFiles.publish(data, to: target) }
-        let temporary = directory.appendingPathComponent(".pointer-" + UUID().uuidString)
-        defer { unlink(temporary.path) }
-        try LibraryFiles.publish(LibraryFiles.encode(Pointer(version: 1, hash: hash)), to: temporary)
-        try LibraryWriteAudit.checkpoint("pointer-staged", at: currentFile)
-        try Task.checkCancellation()
-        guard rename(temporary.path, currentFile.path) == 0 else { throw POSIXError(.EIO) }
-        try LibraryWriteAudit.checkpoint("pointer-replaced", at: currentFile)
-        try LibraryFiles.synchronizeDirectory(directory)
+        let pointer = Pointer(version: 1, hash: hash)
+        try writePointer(pointer, at: currentFile, replacing: loadedCatalogPointer)
+        loadedCatalogPointer = pointer
     }
     func list() throws -> LibraryCatalog { try locked { try readCatalog() } }
 
@@ -538,7 +606,7 @@ actor DocumentLibraryStore {
             try LibraryFiles.validate(catalog)
         }
         for index in catalog.documents.indices {
-            if catalog.documents[index].heads.count == 1 { catalog.documents[index].preferred = catalog.documents[index].heads[0].id }
+            try catalog.documents[index].selectVisibleTip()
         }
         let encoded = try LibraryFiles.encode(catalog), manifest = manifests.appendingPathComponent(LibraryFiles.hash(encoded) + ".json")
         let alreadyPublished = paths.contains { $0.lastPathComponent == manifest.lastPathComponent }
@@ -708,19 +776,36 @@ extension DocumentLibraryStore {
     private var smartFolderPointer: URL { directory.appendingPathComponent("smart-folders.json") }
 
     private func readSmartFolders() throws -> [LibrarySmartFolder] {
-        var info = stat()
-        if lstat(smartFolderPointer.path, &info) != 0 {
-            guard errno == ENOENT else { throw LibraryFailure.unsafePath }
+        guard let pointer = try readPointer(smartFolderPointer) else {
+            let files = try publishedFiles(in: smartFolderDirectory)
+            if !files.isEmpty {
+                let empty = try LibraryFiles.encode(LibrarySmartFolders.Snapshot(version: 1, folders: []))
+                guard files.count == 1, let file = files.first,
+                      file.lastPathComponent == LibraryFiles.hash(empty) + ".json",
+                      try LibraryFiles.read(file, maximum: LibrarySmartFolders.maximumBytes) == empty else {
+                    throw LibraryFailure.missingPointer
+                }
+            }
             return []
         }
-        let pointer = try JSONDecoder().decode(Pointer.self, from: LibraryFiles.read(smartFolderPointer, maximum: 1_024))
-        guard pointer.version == 1, LibraryFiles.validHash(pointer.hash) else { throw LibraryFailure.corrupt }
         try LibraryFiles.directory(smartFolderDirectory, create: false)
         let bytes = try LibraryFiles.read(smartFolderDirectory.appendingPathComponent(pointer.hash + ".json"), maximum: LibrarySmartFolders.maximumBytes)
         guard LibraryFiles.hash(bytes) == pointer.hash else { throw LibraryFailure.corrupt }
         let snapshot = try JSONDecoder().decode(LibrarySmartFolders.Snapshot.self, from: bytes)
         try LibrarySmartFolders.validate(snapshot)
+        loadedSmartPointer = pointer
         return snapshot.folders
+    }
+    private func publishSmartSnapshot(_ bytes: Data) throws {
+        let hash = LibraryFiles.hash(bytes), target = smartFolderDirectory.appendingPathComponent(hash + ".json")
+        do { try LibraryFiles.publish(bytes, to: target) }
+        catch LibraryFailure.destinationExists {
+            guard try LibraryFiles.read(target, maximum: LibrarySmartFolders.maximumBytes) == bytes else { throw LibraryFailure.corrupt }
+            try LibraryFiles.synchronizeDirectory(smartFolderDirectory)
+        }
+        let pointer = Pointer(version: 1, hash: hash)
+        try writePointer(pointer, at: smartFolderPointer, replacing: loadedSmartPointer)
+        loadedSmartPointer = pointer
     }
     private func writeSmartFolders(_ folders: [LibrarySmartFolder]) throws {
         let snapshot = LibrarySmartFolders.Snapshot(version: 1, folders: folders)
@@ -728,20 +813,12 @@ extension DocumentLibraryStore {
         let bytes = try LibraryFiles.encode(snapshot)
         guard bytes.count <= LibrarySmartFolders.maximumBytes else { throw LibraryFailure.tooLarge }
         try LibraryFiles.directory(smartFolderDirectory, create: true)
-        let hash = LibraryFiles.hash(bytes), target = smartFolderDirectory.appendingPathComponent(hash + ".json")
-        do { try LibraryFiles.publish(bytes, to: target) }
-        catch LibraryFailure.destinationExists {
-            guard try LibraryFiles.read(target, maximum: LibrarySmartFolders.maximumBytes) == bytes else { throw LibraryFailure.corrupt }
-            try LibraryFiles.synchronizeDirectory(smartFolderDirectory)
+        if loadedSmartPointer == nil {
+            // Make a first interrupted edit recoverable without guessing
+            // whether a nonempty snapshot was ever selected by the user.
+            try publishSmartSnapshot(LibraryFiles.encode(LibrarySmartFolders.Snapshot(version: 1, folders: [])))
         }
-        let temporary = directory.appendingPathComponent(".smart-folder-pointer-" + UUID().uuidString)
-        defer { unlink(temporary.path) }
-        try LibraryFiles.publish(LibraryFiles.encode(Pointer(version: 1, hash: hash)), to: temporary)
-        try LibraryWriteAudit.checkpoint("pointer-staged", at: smartFolderPointer)
-        try Task.checkCancellation()
-        guard rename(temporary.path, smartFolderPointer.path) == 0 else { throw POSIXError(.EIO) }
-        try LibraryWriteAudit.checkpoint("pointer-replaced", at: smartFolderPointer)
-        try LibraryFiles.synchronizeDirectory(directory)
+        try publishSmartSnapshot(bytes)
     }
     func smartFolders() throws -> [LibrarySmartFolder] { try locked { try readSmartFolders() } }
     func saveSmartFolder(id: UUID? = nil, name: String, filter: LibrarySmartFilter) throws -> [LibrarySmartFolder] {

@@ -18,7 +18,7 @@ pdf_test_destination() {
   [[ "$1" == 'Apple M1 (Virtual)' && "$2" == /* && "$2" != *'/../'* && "$2" != *'/./'* ]] || return 1
   [[ "${GITHUB_ACTIONS:-}" == true && -n "${RUNNER_TEMP:-}" && "$RUNNER_TEMP" == /*/_temp ]] || return 1
   case "$2" in
-    "$RUNNER_TEMP"/pdf-installed|"$RUNNER_TEMP"/pdf-cross-installed|"$RUNNER_TEMP"/pdf-binary-installed|"$RUNNER_TEMP"/PDF\ instalação\ */Aplicativos\ isolados) return 0 ;;
+    "$RUNNER_TEMP"/pdf-installed|"$RUNNER_TEMP"/pdf-cross-installed|"$RUNNER_TEMP"/pdf-binary-installed) return 0 ;;
     *) return 1 ;;
   esac
 }

@@ -233,6 +233,10 @@ def exercise(directory,source,sha,runner):
         require(file_digest(folder/ARCHIVE)==sha,'Extracted archive differs.')
         destination=base/'Aplicativos isolados'
         if graphical(installer.read_bytes()):
+            # Keep the accented source. Use a fixed empty CI-only destination
+            # so OS path normalization cannot change the hardware decision.
+            destination=runner/'pdf-binary-installed'
+            require(not os.path.lexists(destination),'Installation fixture must start empty.')
             manager=folder/MANAGER
             executable=manager/'Contents/MacOS/PDFInstaller'
             subprocess.run(['/usr/bin/codesign','--verify','--deep','--strict',str(manager)],check=True,timeout=180)

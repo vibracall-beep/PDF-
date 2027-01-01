@@ -46,7 +46,8 @@ class HardwareTests(unittest.TestCase):
             host='Apple M1 (Virtual)'
             with patch.dict(os.environ,{'RUNNER_TEMP':str(root),'GITHUB_ACTIONS':'true'}):
                 for leaf,expected in [('Applications',False),('pdf-installed',True),('pdf-cross-installed',True),
-                        ('pdf-binary-installed',True),('PDF instalação job/Aplicativos isolados',True),('other/Aplicativos isolados',False)]:
+                        ('pdf-binary-installed',True),('PDF instalação job/Aplicativos isolados',False),
+                        ('PDF instalac\u0327a\u0303o job/Aplicativos isolados',False),('pdf-binary-installed extra',False),('other/Aplicativos isolados',False)]:
                     test=root/leaf;test.mkdir(parents=True)
                     for chip,ok in ((host,expected),('Apple M1',False),('Apple M3 Pro',False)):
                         with self.subTest(chip=chip, leaf=leaf):
@@ -79,3 +80,52 @@ class HardwareTests(unittest.TestCase):
                             '-parse-as-library',SCRIPTS/'MacInstaller.swift',SCRIPTS.parent/'Sources/PDF/MacEligibility.swift','-o',exe],
                             check=True,timeout=180)
             subprocess.run([exe,'--audit-window'],check=True,timeout=60)
+
+    @unittest.skipUnless(sys.platform=='darwin','Needs the signed Mac bundle and native Process bridge')
+    def test_signed_manager_in_accented_folder_and_transaction_boundary(self):
+        from build_manager import build_manager
+        import shutil
+        brand=subprocess.check_output(['/usr/sbin/sysctl','-n','machdep.cpu.brand_string'],text=True).strip()
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work).resolve()/'_temp'
+            base=root/'PDF instalação local'/'Extração'/'PDF-Mac'
+            base.mkdir(parents=True)
+            app=root/'Sample.app'
+            contents=app/'Contents'
+            (contents/'MacOS').mkdir(parents=True)
+            (contents/'Resources').mkdir()
+            (contents/'Resources/PDF.icns').write_bytes(b'for audit')
+            (contents/'MacOS/PDF').write_bytes(b'for audit')
+            shutil.copyfile(SCRIPTS/'PDF-Info.plist',contents/'Info.plist')
+            archive=root/'manager.zip'
+            build_manager(archive,app)
+            manager=base/'Instalar PDF.app'
+            subprocess.run(['/usr/bin/ditto','-x','-k',archive,manager],check=True,timeout=30)
+            subprocess.run(['/usr/bin/codesign','--verify','--deep','--strict',manager],check=True)
+            exe=manager/'Contents/MacOS/PDFInstaller'
+            payload=base/'PDF-arm64.tar.gz'
+            payload.write_bytes(b'corrupted archive for integrity test')
+            (base/(payload.name+'.sha256')).write_text('0'*64+'  '+payload.name+'\n')
+            def attempt(path,ci='true'):
+                env=dict(os.environ,RUNNER_TEMP=str(root),GITHUB_ACTIONS=ci)
+                return subprocess.run([exe,'--audit-staging',path],env=env,text=True,
+                                      stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=60)
+            dest=root/'pdf-binary-installed'
+            self.assertEqual(attempt(dest,'false').returncode,78)
+            for invalid in (root/'Applications',base/'Aplicativos isolados',root/'pdf-binary-installed extra'):
+                self.assertEqual(attempt(invalid).returncode,78)
+                self.assertFalse(os.path.lexists(invalid))
+            dest.symlink_to(root/'missing')
+            self.assertEqual(attempt(dest).returncode,78)
+            self.assertFalse((root/'missing').exists())
+            dest.unlink()
+            check=attempt(dest)
+            self.assertEqual(check.returncode,1,check.stdout)
+            if brand=='Apple M1 (Virtual)' or updater.compatible_chip(brand):
+                self.assertIn('Checksum não corresponde',check.stdout)
+                self.assertTrue(dest.is_dir())
+                self.assertEqual(list(dest.iterdir()),[])
+                self.assertEqual(attempt(dest).returncode,78)
+            else:
+                self.assertIn('Apple M4',check.stdout)
+                self.assertFalse(dest.exists())

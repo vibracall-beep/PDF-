@@ -442,10 +442,7 @@ def fixture_host(processor, parent):
         relative = parent.resolve(strict=True).relative_to(Path(root).resolve(strict=True))
     except (OSError, ValueError, RuntimeError):
         return False
-    if str(relative) in ('pdf-installed', 'pdf-binary-installed', 'pdf-cross-installed'):
-        return True
-    return (len(relative.parts) == 2 and relative.parts[0].startswith('PDF instalação ')
-            and relative.parts[1] == 'Aplicativos isolados')
+    return str(relative) in ('pdf-installed', 'pdf-binary-installed', 'pdf-cross-installed')
 
 
 def require_host(parent):

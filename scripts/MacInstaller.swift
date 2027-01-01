@@ -239,11 +239,13 @@ private enum Payload {
         if args.count == 3 && args[1] == "--audit-staging" {
             let dest = URL(fileURLWithPath:args[2]).standardizedFileURL
             let env = ProcessInfo.processInfo.environment
-            guard env["GITHUB_ACTIONS"] == "true",let raw = env["RUNNER_TEMP"],
-                  dest.deletingLastPathComponent().deletingLastPathComponent().resolvingSymlinksInPath().path == URL(fileURLWithPath:raw,isDirectory:true).resolvingSymlinksInPath().path,
-                  dest.lastPathComponent == "Aplicativos isolados",
-                  dest.deletingLastPathComponent().lastPathComponent.hasPrefix("PDF instalação "),
-                  !FileManager.default.fileExists(atPath:dest.path) else { exit(78) }
+            // Match the same fixed path in Swift, Bash and the bundled updater.
+            // The source directory may contain spaces and decomposed accents.
+            var state = stat()
+            guard env["GITHUB_ACTIONS"] == "true", let raw = env["RUNNER_TEMP"],
+                  raw.hasPrefix("/"), raw.hasSuffix("/_temp"),
+                  args[2] == raw + "/pdf-binary-installed", dest.path == args[2],
+                  lstat(dest.path, &state) == -1, errno == ENOENT else { exit(78) }
             do {
                 try Payload.install(folder:Bundle.main.bundleURL.deletingLastPathComponent(),parent:dest) { print($0) }
                 exit(0)

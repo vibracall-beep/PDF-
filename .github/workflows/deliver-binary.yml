@@ -1,5 +1,8 @@
 name: Retain a cross-tested binary in an owner draft
 on:
+  push:
+    branches: ['codex/pdf-08-validacao-integral']
+    paths: ['.github/workflows/deliver-binary.yml']
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -24,10 +27,11 @@ on:
         type: string
 permissions: {}
 concurrency:
-  group: deliver-binary-${{ inputs.source_run_id }}-${{ inputs.cross_run_id }}
+  group: deliver-binary-${{ inputs.source_run_id || '53214299183' }}-${{ inputs.cross_run_id || '53231455663' }}
   cancel-in-progress: false
 jobs:
   verify-macos-reassembly:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.repository == 'vibracall-beep/PDF-' && github.ref == 'refs/heads/codex/pdf-08-validacao-integral' && github.actor == github.repository_owner && github.event.before == '41ec3d66a3a9308281c29247247fee7ab1bf743f')
     strategy:
       fail-fast: false
       matrix:
@@ -51,16 +55,17 @@ jobs:
       actions: read
       contents: write
     env:
-      PDF_SOURCE_RUN_ID: ${{ inputs.source_run_id }}
-      PDF_SOURCE_COMMIT: ${{ inputs.source_commit }}
-      PDF_EXPECTED_SHA: ${{ inputs.expected_sha256 }}
-      PDF_CROSS_RUN_ID: ${{ inputs.cross_run_id }}
-      PDF_CROSS_CONTROL_COMMIT: ${{ inputs.cross_control_commit }}
+      PDF_SOURCE_RUN_ID: ${{ inputs.source_run_id || '53214299183' }}
+      PDF_SOURCE_COMMIT: ${{ inputs.source_commit || '6b5c8d3e6363edd208f81b8057d1ce95e7713409' }}
+      PDF_EXPECTED_SHA: ${{ inputs.expected_sha256 || '15ee131dc3fa6c673813ac37ecba3fbba697c377758ae67b73bb5953918f5ec6' }}
+      PDF_CROSS_RUN_ID: ${{ inputs.cross_run_id || '53231455663' }}
+      PDF_CROSS_CONTROL_COMMIT: ${{ inputs.cross_control_commit || '41ec3d66a3a9308281c29247247fee7ab1bf743f' }}
     steps:
       - name: Check out the delivery control only
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Verify delivery gates, archive handling and existing retention contracts
         run: |
           python3 -m unittest discover -s diagnostics -p 'test_deliver*.py' -v
@@ -72,7 +77,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         # This controller never treats missing lifecycle artifacts as a legacy
         # approval. Historical deliveries retain their original controllers.
-        run: python3 diagnostics/deliver_binary.py --policy window-lifecycle-v1 --directory "$RUNNER_TEMP/PDF-owner-delivery"
+        run: python3 diagnostics/deliver_binary.py ${{ github.event_name == 'push' && '--bind-delivery-control' || '' }} --policy window-lifecycle-v1 --directory "$RUNNER_TEMP/PDF-owner-delivery"
       - name: Record the draft and narrowly scoped binary checks
         env:
           PDF_RELEASE_ID: ${{ steps.delivery.outputs.release_id }}
